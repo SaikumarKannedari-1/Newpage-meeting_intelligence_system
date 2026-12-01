@@ -11,8 +11,7 @@ interface Props {
   onToggle: (id: string) => void
   onOpen: (meeting: Meeting) => void
   onUpload: () => void
-  onScenario: (scenario: 'answer' | 'source') => void
-  scenario: string
+  onNew: () => void
 }
 
 /** Distinguish question inclusion from the transcript currently open in evidence. */
@@ -25,8 +24,7 @@ export function Library({
   onToggle,
   onOpen,
   onUpload,
-  onScenario,
-  scenario,
+  onNew,
 }: Props) {
   const visible = meetings.filter((meeting) =>
     `${meeting.title} ${meeting.source} ${formatMeetingDate(meeting.date, 'long')}`
@@ -36,6 +34,10 @@ export function Library({
   const dates = [...new Set(visible.map((meeting) => meeting.date))].sort().reverse()
   return (
     <div className="library-content">
+      <button className="new-conversation" onClick={onNew}>
+        <Icon name="plus" size={17} />
+        New conversation
+      </button>
       <div className="library-heading">
         <h2>Meeting library</h2>
         <span>{meetings.length}</span>
@@ -130,17 +132,6 @@ export function Library({
           <span>Local demo workspace</span>
         </div>
         <p>Uploads stay in this session.</p>
-        <details className="demo-controls">
-          <summary>Demo scenarios</summary>
-          <p>Try the recovery states.</p>
-          <button onClick={() => onScenario('answer')}>Fail next answer</button>
-          <button onClick={() => onScenario('source')}>Make next source unavailable</button>
-        </details>
-        {scenario && (
-          <p className="scenario-note" role="status">
-            {scenario}
-          </p>
-        )}
       </div>
     </div>
   )

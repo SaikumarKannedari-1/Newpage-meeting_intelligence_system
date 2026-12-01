@@ -18,6 +18,7 @@
     "@axe-core/playwright": "4.10.2",
     "@eslint/js": "^9.25.0",
     "@playwright/test": "1.56.1",
+    "@types/node": "^18.19.130",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.4.1",

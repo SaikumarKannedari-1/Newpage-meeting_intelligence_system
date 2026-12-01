@@ -20,9 +20,13 @@ async function ask(page: Page, question: string) {
 }
 
 test.beforeEach(async ({ page }) => {
-  page.on('pageerror', (error) => { console.error('Browser runtime error:', error.message) })
+  page.on('pageerror', (error) => {
+    console.error('Browser runtime error:', error.message)
+  })
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: 'Pilot launch review', exact: true })).toBeVisible()
+  await expect(
+    page.getByRole('heading', { name: 'Meeting Intelligence', exact: true }),
+  ).toBeVisible()
 })
 
 test('core surfaces have labelled controls and accessible contrast', async ({ page }) => {
@@ -40,10 +44,28 @@ test('workspace fits the viewport and renders a reviewable layout', async ({
   isMobile,
 }, testInfo) => {
   await page.screenshot({ path: `/tmp/meeting-intelligence-${testInfo.project.name}.png` })
+  const userMessage = await page.locator('.message.user').first().boundingBox()
+  const assistantMessage = await page.locator('.message.assistant').first().boundingBox()
+  expect(userMessage!.x).toBeGreaterThan(assistantMessage!.x + 10)
+  const controls = await page.locator('.topbar').boundingBox()
+  const history = await page.locator('.conversation-scroll').boundingBox()
+  expect(controls!.y + controls!.height).toBeLessThanOrEqual(history!.y)
+  await expect(page.locator('.conversation-pane .conversation-header')).toHaveCount(0)
+  await expect(page.locator('.evidence-content .evidence-scope')).toHaveCount(1)
+  await expect(page.getByRole('heading', { name: 'Pilot launch review' })).toHaveCount(0)
+  if (!isMobile) {
+    const newConversation = await page
+      .getByRole('button', { name: 'New conversation' })
+      .boundingBox()
+    const libraryHeading = await page
+      .getByRole('heading', { name: 'Meeting library' })
+      .boundingBox()
+    expect(newConversation!.y + newConversation!.height).toBeLessThan(libraryHeading!.y)
+  }
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
   ).toBeTruthy()
-  await page.setViewportSize(isMobile ? { width: 360, height: 740 } : { width: 1024, height: 768 })
+  await page.setViewportSize(isMobile ? { width: 320, height: 740 } : { width: 1024, height: 768 })
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
   ).toBeTruthy()
@@ -186,29 +208,6 @@ test('empty search, empty selection, unsupported questions, and follow-ups work'
   await expect(page.locator('.message.assistant').last()).toContainText('Ravi committed')
 })
 
-test('simulated request and source failures offer working recovery', async ({ page }) => {
-  await openLibrary(page)
-  await page.getByText('Demo scenarios', { exact: true }).click()
-  await page.getByRole('button', { name: 'Fail next answer', exact: true }).click()
-  await closeDrawer(page)
-  await ask(page, 'Who owns the revised plan?')
-  await expect(page.getByRole('button', { name: 'Retry question' })).toBeVisible()
-  await page.getByRole('button', { name: 'Retry question' }).click()
-  await expect(page.locator('.message.assistant').last()).toContainText(
-    'Priya owns sending the revised plan.',
-  )
-  await openLibrary(page)
-  if (!(await page.getByRole('button', { name: 'Make next source unavailable' }).isVisible()))
-    await page.getByText('Demo scenarios', { exact: true }).click()
-  await page.getByRole('button', { name: 'Make next source unavailable' }).click()
-  await closeDrawer(page)
-  await page.getByRole('button', { name: 'View Pilot follow-up, Priya at 14:09' }).last().click()
-  await expect(page.getByRole('heading', { name: 'Source unavailable', exact: true })).toBeVisible()
-  await expect(page.locator('.evidence-error')).toContainText('could not retrieve')
-  await page.getByRole('button', { name: 'Try retrieving again' }).click()
-  await expect(page.locator('#turn-wed-owner')).toHaveClass(/highlighted/)
-})
-
 test('drawer Escape restores citation focus, question draft, and conversation scroll', async ({
   page,
   isMobile,
@@ -239,6 +238,7 @@ test('drawer Escape restores citation focus, question draft, and conversation sc
 })
 
 test('new conversation and multiline composer work', async ({ page }) => {
+  await openLibrary(page)
   await page.getByRole('button', { name: 'New conversation' }).click()
   await expect(page.locator('.messages article')).toHaveCount(0)
   const composer = page.getByRole('textbox', { name: 'Ask about selected meetings' })

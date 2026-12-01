@@ -1,10 +1,12 @@
 import { useRef, useState, useSyncExternalStore } from 'react'
 import { Conversation } from './components/Conversation'
+import { Icon } from './components/Icon'
 import { Evidence } from './components/Evidence'
 import { Library } from './components/Library'
 import { Modal } from './components/Modal'
 import { UploadDialog } from './components/UploadDialog'
 import { initialAnswer, meetingAdapter, type ImportInput } from './data/demoAdapter'
+import { createConversationSession, type SaveStatus } from './data/conversationsApi'
 import { exampleQuestion, seedMeetings } from './data/seed'
 import type { Citation, EvidenceSource, Identity, Meeting, Message } from './data/types'
 import './App.css'
@@ -47,14 +49,44 @@ function App() {
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [evidenceOpen, setEvidenceOpen] = useState(false)
   const [uploadOpen, setUploadOpen] = useState(false)
-  const [failNextAnswer, setFailNextAnswer] = useState(false)
-  const [failNextSource, setFailNextSource] = useState(false)
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
+  const [saveError, setSaveError] = useState('')
+  const apiSession = useRef(createConversationSession())
+  const saveVersion = useRef(0)
+  const latestQuestionToSave = useRef('')
   const answerVersion = useRef(0)
   const sourceVersion = useRef(0)
   const isMobile = useSyncExternalStore(subscribeToViewport, isMobileViewport)
 
+  /** Save user text independently from the demo answer and expose a real persistence status. */
+  async function saveQuestion(text: string) {
+    const session = apiSession.current
+    const attempt = ++saveVersion.current
+    latestQuestionToSave.current = text
+    setSaveStatus('saving')
+    setSaveError('')
+    try {
+      await session.saveMessage(text)
+      if (session === apiSession.current && attempt === saveVersion.current) setSaveStatus('saved')
+    } catch (error) {
+      if (session !== apiSession.current || attempt !== saveVersion.current) return
+      setSaveStatus('error')
+      setSaveError(error instanceof Error ? error.message : 'The question could not be saved.')
+    }
+  }
+
+  /** Start a separate API thread without allowing old save results into the new view. */
+  function resetApiConversation() {
+    apiSession.current = createConversationSession()
+    saveVersion.current++
+    latestQuestionToSave.current = ''
+    setSaveStatus('idle')
+    setSaveError('')
+  }
+
   /** Invalidate in-flight work and clear every derived surface when changing simulated identity. */
   function changeIdentity(next: Identity) {
+    resetApiConversation()
     answerVersion.current++
     sourceVersion.current++
     const accessible = meetingAdapter.listMeetings(next)
@@ -74,8 +106,6 @@ function App() {
     setSearch('')
     setLibraryOpen(false)
     setEvidenceOpen(false)
-    setFailNextAnswer(false)
-    setFailNextSource(false)
   }
 
   /** Bind a request to its selection snapshot, discarding stale results after scope or identity changes. */
@@ -97,10 +127,9 @@ function App() {
       meetingIds: [...scope],
     }
     setMessages((current) => (replace ? [userMessage] : [...current, userMessage]))
-    const simulateFailure = failNextAnswer
-    setFailNextAnswer(false)
+    if (clearDraft) void saveQuestion(text)
     try {
-      const answer = await meetingAdapter.ask(identity, scope, text, simulateFailure)
+      const answer = await meetingAdapter.ask(identity, scope, text)
       if (request !== answerVersion.current) return
       if (
         answer.claims.some((claim) =>
@@ -162,10 +191,8 @@ function App() {
     setOpenId(citation.meetingId)
     setNavigation((value) => value + 1)
     if (isMobile) setEvidenceOpen(true)
-    const simulateUnavailable = failNextSource
-    setFailNextSource(false)
     try {
-      const result = await meetingAdapter.openEvidence(identity, citation, simulateUnavailable)
+      const result = await meetingAdapter.openEvidence(identity, citation)
       if (request === sourceVersion.current) setSource(result)
     } catch (error) {
       if (request === sourceVersion.current)
@@ -199,12 +226,15 @@ function App() {
     openMeeting(meeting)
   }
 
-  /** Clear the thread while keeping meeting selection and the currently open transcript. */
+  /** Clear the thread, close the library drawer, and focus the composer after it becomes active. */
   function newConversation() {
+    resetApiConversation()
     answerVersion.current++
     setMessages([])
     setDraft('')
     setPending(false)
+    setLibraryOpen(false)
+    requestAnimationFrame(() => document.getElementById('question-input')?.focus())
   }
 
   const libraryProps = {
@@ -215,22 +245,19 @@ function App() {
     setSearch,
     onToggle: toggleMeeting,
     onOpen: openMeeting,
+    onNew: newConversation,
     onUpload: () => {
       setLibraryOpen(false)
       setUploadOpen(true)
     },
-    onScenario: (scenario: 'answer' | 'source') => {
-      if (scenario === 'answer') setFailNextAnswer(true)
-      else setFailNextSource(true)
-    },
-    scenario: [
-      failNextAnswer ? 'The next answer will fail. Retry will recover it.' : '',
-      failNextSource ? 'The next source will be unavailable. Retrieval can be retried.' : '',
-    ]
-      .filter(Boolean)
-      .join(' '),
   }
   const evidenceProps = {
+    meetings,
+    selectedIds,
+    onChangeMeetings: () => {
+      setEvidenceOpen(false)
+      setLibraryOpen(true)
+    },
     source,
     loading: sourceLoading,
     error: sourceError,
@@ -246,22 +273,30 @@ function App() {
       </a>
       <header className="topbar">
         <div className="brand">
+          <button
+            className="icon-button mobile-only"
+            aria-label="Open meeting library"
+            onClick={() => setLibraryOpen(true)}
+          >
+            <Icon name="menu" />
+          </button>
           <span className="brand-mark">
             <span />
             <span />
             <span />
           </span>
-          <span>
+          <h1 aria-label="Meeting Intelligence">
             Meeting Intelligence<span className="brand-period">.</span>
-          </span>
+          </h1>
         </div>
-        <span className="topbar-divider" />
-        <span className="workspace-label">Research workspace</span>
         <div className="topbar-right">
-          <span className="demo-badge">
-            <span />
-            Local demo
-          </span>
+          <button
+            className="icon-button mobile-only"
+            aria-label={`Open evidence, ${selectedIds.length} meetings included`}
+            onClick={() => setEvidenceOpen(true)}
+          >
+            <Icon name="evidence" />
+          </button>
           <label className="identity-select">
             View as
             <select
@@ -294,10 +329,10 @@ function App() {
           onAsk={(question) => {
             if (!pending) void performQuestion(question, selectedIds)
           }}
-          onNew={newConversation}
+          saveStatus={saveStatus}
+          saveError={saveError}
+          onRetrySave={() => void saveQuestion(latestQuestionToSave.current)}
           onCitation={(citation) => void openCitation(citation)}
-          onLibrary={() => setLibraryOpen(true)}
-          onEvidence={() => setEvidenceOpen(true)}
         />
         {!isMobile && (
           <aside className="evidence-pane">

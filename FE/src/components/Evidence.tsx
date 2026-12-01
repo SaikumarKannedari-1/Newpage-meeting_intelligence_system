@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { formatMeetingDate } from '../data/seed'
-import type { EvidenceSource } from '../data/types'
+import type { EvidenceSource, Meeting } from '../data/types'
 import { Icon } from './Icon'
+import { MeetingScope } from './MeetingScope'
 
 interface Props {
   source: EvidenceSource | null
@@ -9,10 +10,22 @@ interface Props {
   error: string
   navigation: number
   onRetry: () => void
+  meetings: Meeting[]
+  selectedIds: string[]
+  onChangeMeetings: () => void
 }
 
 /** Render surrounding context and keep the cited turn highlighted across context expansion. */
-export function Evidence({ source, loading, error, navigation, onRetry }: Props) {
+export function Evidence({
+  source,
+  loading,
+  error,
+  navigation,
+  onRetry,
+  meetings,
+  selectedIds,
+  onChangeMeetings,
+}: Props) {
   const [expanded, setExpanded] = useState(false)
   const [limit, setLimit] = useState(120)
   const scroll = useRef<HTMLDivElement>(null)
@@ -52,6 +65,7 @@ export function Evidence({ source, loading, error, navigation, onRetry }: Props)
         </div>
         <span>Original transcript</span>
       </div>
+      <MeetingScope meetings={meetings} selectedIds={selectedIds} onLibrary={onChangeMeetings} />
       {loading ? (
         <div className="empty-state" role="status">
           <span className="loading-dot" />
