@@ -1,0 +1,82 @@
+Meeting Intelligence — implementation handoff
+
+Run from FE:
+  npm install
+  npm run dev
+  npm run build
+  npm run lint
+  npm test
+
+Browser tests use installed Google Chrome through Playwright's "chrome" channel.
+They start an isolated Vite test server on port 4173; keep that port free.
+For a machine without Chrome, install it or configure playwright.config.ts to use
+Playwright Chromium. Node 22.13+ is recommended for the existing lint dependency
+engines. The implementation was built, linted, and browser-tested on Node 18.19.1.
+
+Changed / added files:
+  src/App.tsx                       Workspace state and stale-request protection
+  src/App.css, src/index.css         Responsive layout, typography, focus, contrast
+  src/components/Library.tsx        Date groups, search, selection vs viewing
+  src/components/Conversation.tsx   Claims, composer, guided questions, retry
+  src/components/CitationButton.tsx ID-based source references
+  src/components/Evidence.tsx       Exact turn focus, context, long transcripts
+  src/components/Modal.tsx          Native accessible dialogs and focus restoration
+  src/components/UploadDialog.tsx   File preview, title/date, validation, confirmation
+  src/components/Icon.tsx           Small local SVG icon set
+  src/data/types.ts                UI / data contract types
+  src/data/seed.ts                 Clearly synthetic Monday/Wednesday meetings
+  src/data/transcript.ts           Plain-text transcript parsing and file validation
+  src/data/demoAdapter.ts          Replaceable local data access
+  tests/workspace.spec.ts           Browser acceptance and accessibility checks
+  playwright.config.ts             Laptop/mobile Chrome test projects
+  package.json, package-lock.json  Browser/accessibility test tools and test script
+  index.html                       Product title, description, theme color
+  .gitignore                       Ignore test reports and results
+  HANDOFF.txt                      These operational notes
+
+The README and submission rationale are left for you to write.
+
+Demo behavior:
+  - Opens with the supplied pilot-change question and a populated answer.
+  - Monday and Wednesday are synthetic; the three declared questions are answered
+    deterministically from their selected scope. No AI provider is called.
+  - Unsupported questions show the supported questions instead of unrelated claims.
+  - Checkboxes include meetings in a question. A row's Viewing state identifies
+    the open transcript independently. Changing scope replaces the old answer
+    with a new answer to the latest question, retaining an unsent draft.
+  - A citation resolves meetingId + revisionId + turnId, never a timestamp lookup.
+    Two Wednesday speakers deliberately share 14:09 to exercise that requirement.
+  - Missing follow-up deadlines are separate from the unconfirmed launch date.
+  - Uploads stay in memory for this session. A refresh clears uploads and threads.
+    Uploaded transcripts are marked Preview only and never used for AI answers.
+  - The library footer's Demo scenarios can fail the next answer or source lookup.
+    These are deliberate recovery demos; their retry buttons work normally.
+  - View as is a UI simulation: Ananya sees both seeds; Ravi sees Monday only.
+    Identity changes clear answers, draft, evidence, errors, and in-flight work.
+    Uploads belong to the simulated identity that imported them.
+
+Backend connection point:
+  No backend/API contracts were present: AI services is empty. MeetingAdapter in
+  src/data/demoAdapter.ts is the boundary for listing, import, asking, and opening
+  cited evidence. Replace meetingAdapter with calls using the actual FastAPI
+  contracts. Listing is currently synchronous over the session store; HTTP listing
+  should be hydrated asynchronously with a library loading/error state.
+  Preserve the typed meeting/revision/turn identity in source responses and validate
+  citations against the requested scope. The UI discards requests that finish after
+  scope or identity changes. Implement authenticated access checks and retrieval
+  filtering in the backend; the View as simulation is NOT production authorisation.
+  Provider credentials, database access, indexing, persistence, and real inference
+  belong outside the browser. No provider keys or database connections were added.
+
+Browser verification covers:
+  - Exact cancellation and ownership turns, repeated timestamps, context expansion.
+  - Monday-only answers without Wednesday source buttons.
+  - Ananya to Ravi clearing, including results from an in-flight request.
+  - Invalid transcript line, valid preview/import, literal HTML text, duplicate times.
+  - Empty library search, no selection, unsupported questions and both follow-ups.
+  - Request failure/retry and source-unavailable/retrieval recovery.
+  - Mobile citation keyboard activation, Escape, focus return, saved draft and scroll.
+  - New conversation, Enter send, Shift+Enter multiline input.
+  - Laptop/mobile overflow and WCAG A/AA automated checks on the core surfaces.
+
+These checks cover the local demo, not a live API or production authorisation.

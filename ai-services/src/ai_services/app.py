@@ -1,0 +1,52 @@
+"""Create the Flask API with local SQLite persistence and no AI client initialization."""
+
+import os
+from pathlib import Path
+
+from dotenv import load_dotenv
+from flask import Flask, jsonify
+from sqlalchemy.exc import SQLAlchemyError
+from werkzeug.exceptions import HTTPException
+
+from ai_services.api.routes import blueprint
+from ai_services.storage.conversations import ConversationStore
+
+
+def create_app(config: dict | None = None) -> Flask:
+    """Configure an independent Flask application with optional test overrides."""
+    backend_root = Path(__file__).resolve().parents[2]
+    load_dotenv(backend_root / ".env")
+    app = Flask(__name__, instance_path=str(backend_root / "instance"))
+    app.config.from_mapping(
+        DATABASE_URL=os.environ.get("DATABASE_URL")
+        or (f"sqlite:///{Path(app.instance_path) / 'conversations.sqlite3'}"),
+        MAX_CONTENT_LENGTH=64 * 1024,
+    )
+    if config:
+        app.config.update(config)
+    Path(app.instance_path).mkdir(parents=True, exist_ok=True)
+    app.extensions["conversation_store"] = ConversationStore(app.config["DATABASE_URL"])
+    app.register_blueprint(blueprint)
+
+    @app.errorhandler(HTTPException)
+    def http_error(error: HTTPException):
+        """Keep standard status codes and headers while rendering API errors as JSON."""
+        response = error.get_response()
+        response.data = app.json.dumps(
+            {"error": {"code": error.name.lower().replace(" ", "_"), "message": error.description}}
+        )
+        response.content_type = "application/json"
+        return response
+
+    @app.errorhandler(SQLAlchemyError)
+    def storage_error(error: SQLAlchemyError):
+        """Return a recoverable storage failure without exposing database details."""
+        app.logger.error("Conversation storage operation failed: %s", type(error).__name__)
+        return jsonify(
+            error={
+                "code": "storage_unavailable",
+                "message": "Conversation storage is unavailable. Try again.",
+            }
+        ), 503
+
+    return app
