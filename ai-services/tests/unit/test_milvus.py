@@ -17,6 +17,7 @@ def connection(monkeypatch):
     """Provide a lazy connection backed by a mock SDK and explicitly release it after each test."""
     client = Mock()
     client.list_collections.return_value = []
+    client.has_collection.return_value = False
     factory = Mock(return_value=client)
     monkeypatch.setattr(milvus, "MilvusClient", factory)
     service = MilvusConnection(

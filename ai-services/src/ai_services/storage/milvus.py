@@ -1,4 +1,4 @@
-"""Manage a lazy Zilliz Cloud client and a read-only connectivity check."""
+"""Manage Zilliz connectivity and conditional collection initialization at service startup."""
 
 import logging
 import weakref
@@ -10,6 +10,7 @@ from grpc import RpcError
 from pymilvus import MilvusClient, MilvusException
 
 from ai_services.config.milvus import MilvusConfigurationError, MilvusSettings
+from ai_services.config.milvus_schema import build_collection_indexes, build_collection_schema
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,80 @@ class MilvusConnection:
             logger.info("Milvus connectivity check passed collections=%s", len(collections))
             return len(collections)
 
+    def ensure_collection(self) -> str:
+        """Keep existing collections or create transcript fields and indexes with the configured dimension."""
+        with self._lock:
+            client = self.get_client()
+            name = self.settings.collection_name
+            logger.info("Milvus collection check: CHECKING collection=%s", name)
+            try:
+                if client.has_collection(collection_name=name, timeout=self.settings.timeout):
+                    logger.info(
+                        "Milvus collection check: EXISTS collection=%s; creation skipped", name
+                    )
+                    return "exists"
+                schema = build_collection_schema(self.settings.embedding_dimension)
+                if schema is None:
+                    logger.warning(
+                        "Milvus collection check: DEFERRED collection=%s is missing; set MILVUS_EMBEDDING_DIMENSION to the embedding model output size",
+                        name,
+                    )
+                    return "deferred"
+                logger.info("Milvus collection check: CREATING collection=%s", name)
+                indexes = build_collection_indexes()
+                try:
+                    client.create_collection(
+                        collection_name=name,
+                        schema=schema,
+                        index_params=indexes,
+                        timeout=self.settings.timeout,
+                    )
+                except MilvusException:
+                    # Another worker may create the collection between our existence check and create.
+                    if not client.has_collection(
+                        collection_name=name, timeout=self.settings.timeout
+                    ):
+                        raise
+                    if not self._has_expected_indexes(client, name):
+                        logger.warning(
+                            "Milvus collection exists after a creation error but required indexes are incomplete; initialization is not confirmed"
+                        )
+                        raise
+                    logger.info(
+                        "Milvus collection check: EXISTS collection=%s; created by another worker",
+                        name,
+                    )
+                    return "exists"
+            except (MilvusException, RpcError, OSError, ValueError, RuntimeError) as error:
+                logger.error(
+                    "Milvus collection initialization failed error_type=%s", type(error).__name__
+                )
+                self.close()
+                raise MilvusUnavailableError(
+                    "Could not initialize the Milvus collection. Check collection permissions and the supplied schema."
+                ) from None
+            logger.info("Milvus collection check: CREATED collection=%s", name)
+            return "created"
+
+    def _has_expected_indexes(self, client: MilvusClient, name: str) -> bool:
+        """Avoid treating a partially created collection as a successful concurrent creation."""
+        names = client.list_indexes(collection_name=name, timeout=self.settings.timeout)
+        actual = set()
+        for index_name in names:
+            details = client.describe_index(
+                collection_name=name, index_name=index_name, timeout=self.settings.timeout
+            )
+            if details.get("state") == "Failed":
+                return False
+            actual.add(
+                (details.get("field_name"), details.get("index_type"), details.get("metric_type"))
+            )
+        expected = {
+            (index.field_name, index.index_type, index.to_dict().get("metric_type"))
+            for index in build_collection_indexes()
+        }
+        return expected.issubset(actual)
+
     def close(self) -> None:
         """Release the shared client once; permit a fresh connection on subsequent use."""
         with self._lock:
@@ -101,7 +176,7 @@ def init_milvus(app: Flask) -> None:
 
 
 def log_milvus_startup_status(app: Flask) -> None:
-    """Check authenticated read access once at startup without preventing SQLite-only operation."""
+    """Check connectivity and initialize the collection without preventing SQLite-only operation."""
     connection = app.extensions["milvus"]
     if not connection.settings.uri or not connection.settings.token.get_secret_value():
         logger.warning(
@@ -115,3 +190,9 @@ def log_milvus_startup_status(app: Flask) -> None:
         logger.error("Milvus startup check: UNAVAILABLE. API startup will continue. %s", error)
         return
     logger.info("Milvus startup check: CONNECTED collections=%s", count)
+    try:
+        connection.ensure_collection()
+    except (MilvusConfigurationError, MilvusUnavailableError) as error:
+        logger.error(
+            "Milvus collection initialization: UNAVAILABLE. API startup will continue. %s", error
+        )

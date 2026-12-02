@@ -32,6 +32,9 @@ def create_app(config: dict | None = None) -> Flask:
         MILVUS_URI=os.environ.get("MILVUS_URI", ""),
         MILVUS_TOKEN=os.environ.get("MILVUS_TOKEN", ""),
         MILVUS_DB_NAME=os.environ.get("MILVUS_DB_NAME") or "default",
+        MILVUS_COLLECTION_NAME=os.environ.get("MILVUS_COLLECTION_NAME")
+        or "meeting_transcript_chunks",
+        MILVUS_EMBEDDING_DIMENSION=os.environ.get("MILVUS_EMBEDDING_DIMENSION") or None,
         MILVUS_TIMEOUT=os.environ.get("MILVUS_TIMEOUT") or 10.0,
         MILVUS_CHECK_ON_STARTUP=os.environ.get("MILVUS_CHECK_ON_STARTUP", "true").lower()
         in {"true", "1", "yes"},

@@ -18,6 +18,10 @@ class MilvusSettings(BaseModel):
     uri: str = Field(default="", repr=False)
     token: SecretStr = Field(default=SecretStr(""), repr=False)
     db_name: str = Field(default="default", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$", max_length=255)
+    collection_name: str = Field(
+        default="meeting_transcript_chunks", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$", max_length=255
+    )
+    embedding_dimension: int | None = Field(default=None, gt=0)
     timeout: float = Field(default=10.0, gt=0, le=60, allow_inf_nan=False)
 
     @field_validator("uri")
@@ -49,11 +53,16 @@ class MilvusSettings(BaseModel):
     def from_config(cls, config: Mapping) -> "MilvusSettings":
         """Read Flask overrides and environment defaults without exposing invalid setting values."""
         timeout = config.get("MILVUS_TIMEOUT")
+        dimension = config.get("MILVUS_EMBEDDING_DIMENSION")
+        if isinstance(dimension, str) and not dimension.strip():
+            dimension = None
         try:
             return cls(
                 uri=config.get("MILVUS_URI") or "",
                 token=str(config.get("MILVUS_TOKEN") or "").strip(),
                 db_name=config.get("MILVUS_DB_NAME") or "default",
+                collection_name=config.get("MILVUS_COLLECTION_NAME") or "meeting_transcript_chunks",
+                embedding_dimension=dimension,
                 timeout=10.0 if timeout is None or timeout == "" else timeout,
             )
         except ValidationError as error:
