@@ -33,7 +33,10 @@ test('questions persist through the Vite proxy and new conversations get separat
     'What was agreed on Monday?',
   ])
 
-  const libraryTrigger = page.getByRole('button', { name: 'Open meeting library', exact: true })
+  const libraryTrigger = page.getByRole('button', {
+    name: 'Open conversation history',
+    exact: true,
+  })
   if (await libraryTrigger.isVisible()) await libraryTrigger.click()
   await page.getByRole('button', { name: 'New conversation', exact: true }).click()
   const nextCreation = page.waitForResponse(

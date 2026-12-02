@@ -1,12 +1,22 @@
-import { useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Conversation } from './components/Conversation'
 import { Icon } from './components/Icon'
 import { Evidence } from './components/Evidence'
-import { Library } from './components/Library'
+import { HistorySidebar } from './components/HistorySidebar'
+import {
+  accessibleMeetings,
+  readHistory,
+  writeHistory,
+  type HistoryEntry,
+} from './data/conversationHistory'
 import { Modal } from './components/Modal'
 import { UploadDialog } from './components/UploadDialog'
-import { initialAnswer, meetingAdapter, type ImportInput } from './data/demoAdapter'
-import { createConversationSession, type SaveStatus } from './data/conversationsApi'
+import { initialAnswer, meetingAdapter } from './data/demoAdapter'
+import {
+  createConversationSession,
+  type SaveStatus,
+  type TranscriptUpload,
+} from './data/conversationsApi'
 import { exampleQuestion, seedMeetings } from './data/seed'
 import type { Citation, EvidenceSource, Identity, Meeting, Message } from './data/types'
 import './App.css'
@@ -27,6 +37,36 @@ const initialMessages: Message[] = [
   { id: 'example-question', role: 'user', text: exampleQuestion, meetingIds: initialIds },
   { id: 'example-answer', role: 'assistant', answer: initialAnswer, meetingIds: initialIds },
 ]
+
+const exampleEntry: HistoryEntry = {
+  id: 'sample-ananya',
+  identity: 'ananya',
+  title: 'Pilot launch changes',
+  createdAt: '2026-02-25T14:30:00Z',
+  updatedAt: '2026-02-25T14:30:00Z',
+  messages: initialMessages,
+  draft: '',
+  selectedIds: initialIds,
+  meetings: seedMeetings,
+  evidence: { meetingId: 'pilot-wednesday', turnId: 'wed-cancel' },
+}
+
+/** Start an independent thread with only sample meetings accessible to its simulated identity. */
+function emptyThread(identity: Identity): HistoryEntry {
+  const timestamp = new Date().toISOString()
+  const meetings = accessibleMeetings(identity, seedMeetings)
+  return {
+    id: crypto.randomUUID(),
+    identity,
+    title: 'New conversation',
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    messages: [],
+    draft: '',
+    meetings,
+    selectedIds: meetings.map((meeting) => meeting.id),
+  }
+}
 
 /** Coordinate question scope, permission simulation, uploads, and ID-based evidence resolution. */
 function App() {
@@ -51,22 +91,155 @@ function App() {
   const [uploadOpen, setUploadOpen] = useState(false)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
   const [saveError, setSaveError] = useState('')
+  const [history, setHistory] = useState<HistoryEntry[]>([exampleEntry])
+  const [activeThreadId, setActiveThreadId] = useState(exampleEntry.id)
+  const [historyReady, setHistoryReady] = useState(false)
+  const [historyError, setHistoryError] = useState('')
+  const [historyRetry, setHistoryRetry] = useState(0)
+  const activeThread = useRef(exampleEntry.id)
+  const writtenHistory = useRef(new Map<string, HistoryEntry>())
   const apiSession = useRef(createConversationSession())
+  const apiSessions = useRef(new Map([[exampleEntry.id, apiSession.current]]))
   const saveVersion = useRef(0)
   const latestQuestionToSave = useRef('')
   const answerVersion = useRef(0)
   const sourceVersion = useRef(0)
   const isMobile = useSyncExternalStore(subscribeToViewport, isMobileViewport)
 
+  /** Restore a complete owned thread and discard stale work from the previously visible conversation. */
+  const openThread = useCallback((entry: HistoryEntry) => {
+    const allowed = accessibleMeetings(entry.identity, entry.meetings)
+    meetingAdapter.restoreMeetings(entry.identity, allowed)
+    answerVersion.current++
+    sourceVersion.current++
+    saveVersion.current++
+    activeThread.current = entry.id
+    // Keep this small view preference synchronous while large history records save asynchronously.
+    try {
+      localStorage.setItem(`meeting-intelligence-active-${entry.identity}`, entry.id)
+    } catch {
+      /* History still works if browser preferences are unavailable. */
+    }
+    setActiveThreadId(entry.id)
+    setIdentity(entry.identity)
+    setMeetings(allowed)
+    setSelectedIds(entry.selectedIds.filter((id) => allowed.some((meeting) => meeting.id === id)))
+    setMessages(entry.messages)
+    setDraft(entry.draft)
+    setPending(false)
+    setSaveStatus('idle')
+    setSaveError('')
+    latestQuestionToSave.current = ''
+    let session = apiSessions.current.get(entry.id)
+    if (!session) {
+      session = createConversationSession(entry.backendId)
+      apiSessions.current.set(entry.id, session)
+    }
+    apiSession.current = session
+    const meeting = allowed.find((item) => item.id === entry.evidence?.meetingId)
+    setSource(meeting ? { meeting, turnId: entry.evidence?.turnId ?? null } : null)
+    setOpenId(meeting?.id ?? null)
+    setSourceError('')
+    setSourceLoading(false)
+    setLastCitation(null)
+    setLibraryOpen(false)
+    setEvidenceOpen(false)
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    readHistory()
+      .then((saved) => {
+        if (cancelled) return
+        setHistory(
+          saved.some((entry) => entry.id === exampleEntry.id) ? saved : [exampleEntry, ...saved],
+        )
+        let remembered: string | null = null
+        try {
+          remembered = localStorage.getItem('meeting-intelligence-active-ananya')
+        } catch {
+          /* Fall back to the latest saved activity. */
+        }
+        const previous =
+          saved.find((entry) => entry.identity === 'ananya' && entry.id === remembered) ??
+          [...saved]
+            .filter((entry) => entry.identity === 'ananya')
+            .sort((first, second) => second.updatedAt.localeCompare(first.updatedAt))[0]
+        if (previous) openThread(previous)
+        setHistoryReady(true)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setHistoryError(
+          'Conversation history is unavailable on this device. Your current chat is still open.',
+        )
+        setHistoryReady(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [openThread])
+
+  useEffect(() => {
+    if (!historyReady) return
+    setHistory((current) => {
+      const previous = current.find((entry) => entry.id === activeThreadId)
+      const firstQuestion = messages.find((message) => message.role === 'user')?.text
+      const title =
+        messages[0]?.id === 'example-question'
+          ? 'Pilot launch changes'
+          : firstQuestion?.slice(0, 80) ||
+            meetings.find((meeting) => !meeting.synthetic)?.title ||
+            'New conversation'
+      const snapshot: HistoryEntry = {
+        ...previous,
+        id: activeThreadId,
+        identity,
+        title,
+        createdAt: previous?.createdAt ?? new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        messages,
+        draft,
+        selectedIds,
+        meetings,
+        evidence: source ? { meetingId: source.meeting.id, turnId: source.turnId } : undefined,
+      }
+      return [...current.filter((entry) => entry.id !== activeThreadId), snapshot]
+    })
+  }, [historyReady, activeThreadId, identity, messages, draft, selectedIds, meetings, source])
+
+  useEffect(() => {
+    if (!historyReady) return
+    // Batch rapid draft edits instead of cloning large transcript attachments on every keystroke.
+    const timer = window.setTimeout(() => {
+      const changed = history.filter((entry) => writtenHistory.current.get(entry.id) !== entry)
+      if (!changed.length) return
+      changed.forEach((entry) => writtenHistory.current.set(entry.id, entry))
+      Promise.all(changed.map(writeHistory))
+        .then(() => setHistoryError(''))
+        .catch(() => {
+          changed.forEach((entry) => writtenHistory.current.delete(entry.id))
+          setHistoryError(
+            'History could not be saved on this device. Your current chat is still open.',
+          )
+        })
+    }, 200)
+    return () => window.clearTimeout(timer)
+  }, [history, historyReady, historyRetry])
+
   /** Save user text independently from the demo answer and expose a real persistence status. */
   async function saveQuestion(text: string) {
     const session = apiSession.current
+    const threadId = activeThread.current
     const attempt = ++saveVersion.current
     latestQuestionToSave.current = text
     setSaveStatus('saving')
     setSaveError('')
     try {
-      await session.saveMessage(text)
+      const backendId = await session.saveMessage(text)
+      setHistory((current) =>
+        current.map((entry) => (entry.id === threadId ? { ...entry, backendId } : entry)),
+      )
       if (session === apiSession.current && attempt === saveVersion.current) setSaveStatus('saved')
     } catch (error) {
       if (session !== apiSession.current || attempt !== saveVersion.current) return
@@ -75,37 +248,15 @@ function App() {
     }
   }
 
-  /** Start a separate API thread without allowing old save results into the new view. */
-  function resetApiConversation() {
-    apiSession.current = createConversationSession()
-    saveVersion.current++
-    latestQuestionToSave.current = ''
-    setSaveStatus('idle')
-    setSaveError('')
-  }
-
   /** Invalidate in-flight work and clear every derived surface when changing simulated identity. */
   function changeIdentity(next: Identity) {
-    resetApiConversation()
-    answerVersion.current++
-    sourceVersion.current++
-    const accessible = meetingAdapter.listMeetings(next)
-    setIdentity(next)
-    setMeetings(accessible)
-    setSelectedIds((current) =>
-      current.filter((id) => accessible.some((meeting) => meeting.id === id)),
-    )
-    setMessages([])
-    setDraft('')
-    setPending(false)
-    setSource(null)
-    setSourceError('')
-    setSourceLoading(false)
-    setOpenId(null)
-    setLastCitation(null)
+    const previous = [...history]
+      .filter((entry) => entry.identity === next)
+      .sort((first, second) => second.updatedAt.localeCompare(first.updatedAt))[0]
+    const entry = previous ?? emptyThread(next)
+    if (!previous) setHistory((current) => [...current, entry])
+    openThread(entry)
     setSearch('')
-    setLibraryOpen(false)
-    setEvidenceOpen(false)
   }
 
   /** Bind a request to its selection snapshot, discarding stale results after scope or identity changes. */
@@ -217,38 +368,67 @@ function App() {
     if (isMobile) setEvidenceOpen(true)
   }
 
-  /** Import through the adapter and open the preview without claiming it has been indexed. */
-  async function importTranscript(input: ImportInput) {
-    const meeting = await meetingAdapter.importTranscript(identity, input)
-    setMeetings(meetingAdapter.listMeetings(identity))
-    setSearch('')
+  /** Upload actual files to Flask and attach its authoritative extracted turns to this thread. */
+  async function importTranscript(files: TranscriptUpload[]) {
+    const threadId = activeThread.current
+    const result = await apiSession.current.uploadFiles(files)
+    const imported: Meeting[] = result.files.map((file) => ({
+      id: file.id,
+      revisionId: file.revisionId,
+      title: file.title,
+      date: file.date,
+      source: file.filename,
+      synthetic: false,
+      searchStatus: 'preview',
+      turns: file.turns,
+      owner: identity,
+      sizeBytes: file.sizeBytes,
+    }))
+    setHistory((current) =>
+      current.map((entry) =>
+        entry.id === threadId ? { ...entry, backendId: result.conversationId } : entry,
+      ),
+    )
+    if (activeThread.current !== threadId) return
+    meetingAdapter.restoreMeetings(identity, imported)
+    sourceVersion.current++
+    setMeetings((current) => [...current, ...imported])
+    setSelectedIds((current) => [...current, ...imported.map((meeting) => meeting.id)])
     setUploadOpen(false)
-    openMeeting(meeting)
+    setSource({ meeting: imported[0], turnId: null })
+    setOpenId(imported[0].id)
+    setSourceError('')
+    setSourceLoading(false)
+    setNavigation((value) => value + 1)
   }
 
   /** Clear the thread, close the library drawer, and focus the composer after it becomes active. */
   function newConversation() {
-    resetApiConversation()
-    answerVersion.current++
-    setMessages([])
-    setDraft('')
-    setPending(false)
-    setLibraryOpen(false)
+    const entry = emptyThread(identity)
+    setHistory((current) => [...current, entry])
+    openThread(entry)
+    setSearch('')
     requestAnimationFrame(() => document.getElementById('question-input')?.focus())
   }
 
-  const libraryProps = {
-    meetings,
-    selectedIds,
-    openId,
+  const historyProps = {
+    entries: history.filter(
+      (entry) =>
+        entry.identity === identity &&
+        (entry.id === activeThreadId ||
+          entry.messages.length > 0 ||
+          entry.meetings.some((meeting) => !meeting.synthetic)),
+    ),
+    activeId: activeThreadId,
     search,
-    setSearch,
-    onToggle: toggleMeeting,
-    onOpen: openMeeting,
+    onSearch: setSearch,
+    onSelect: openThread,
     onNew: newConversation,
-    onUpload: () => {
-      setLibraryOpen(false)
-      setUploadOpen(true)
+    loading: !historyReady,
+    error: historyError,
+    onRetry: () => {
+      writtenHistory.current.clear()
+      setHistoryRetry((value) => value + 1)
     },
   }
   const evidenceProps = {
@@ -256,7 +436,11 @@ function App() {
     selectedIds,
     onChangeMeetings: () => {
       setEvidenceOpen(false)
-      setLibraryOpen(true)
+      requestAnimationFrame(() => {
+        const toggle = document.getElementById('transcript-toggle')
+        if (toggle?.getAttribute('aria-expanded') !== 'true') toggle?.click()
+        toggle?.focus()
+      })
     },
     source,
     loading: sourceLoading,
@@ -275,7 +459,7 @@ function App() {
         <div className="brand">
           <button
             className="icon-button mobile-only"
-            aria-label="Open meeting library"
+            aria-label="Open conversation history"
             onClick={() => setLibraryOpen(true)}
           >
             <Icon name="menu" />
@@ -316,11 +500,16 @@ function App() {
       <div className="workspace">
         {!isMobile && (
           <aside className="library-pane">
-            <Library {...libraryProps} />
+            <HistorySidebar {...historyProps} />
           </aside>
         )}
         <Conversation
+          threadId={activeThreadId}
           meetings={meetings}
+          openId={openId}
+          onToggleMeeting={toggleMeeting}
+          onOpenMeeting={openMeeting}
+          onUpload={() => setUploadOpen(true)}
           selectedIds={selectedIds}
           messages={messages}
           draft={draft}
@@ -342,12 +531,12 @@ function App() {
       </div>
       {isMobile && (
         <Modal
-          title="Meeting library"
+          title="Conversation history"
           className="library-drawer"
           open={libraryOpen}
           onClose={() => setLibraryOpen(false)}
         >
-          <Library {...libraryProps} />
+          <HistorySidebar {...historyProps} />
         </Modal>
       )}
       {isMobile && (
@@ -361,7 +550,12 @@ function App() {
         </Modal>
       )}
       {uploadOpen && (
-        <UploadDialog onClose={() => setUploadOpen(false)} onImport={importTranscript} />
+        <UploadDialog
+          onClose={() => setUploadOpen(false)}
+          onImport={importTranscript}
+          existingCount={meetings.filter((meeting) => !meeting.synthetic).length}
+          existingBytes={meetings.reduce((sum, meeting) => sum + (meeting.sizeBytes ?? 0), 0)}
+        />
       )}
     </div>
   )

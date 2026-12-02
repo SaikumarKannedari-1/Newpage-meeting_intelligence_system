@@ -87,7 +87,7 @@ export function Evidence({
               <Icon name="file" size={14} />
               <span>{formatMeetingDate(source.meeting.date)}</span>
               <span className={source.meeting.synthetic ? 'synthetic-tag' : 'preview-tag'}>
-                {source.meeting.synthetic ? 'Synthetic' : 'Preview only'}
+                {source.meeting.synthetic ? 'Sample meeting' : 'Preview only'}
               </span>
             </div>
             <h3>{source.meeting.title}</h3>
@@ -152,8 +152,8 @@ export function Evidence({
             <Icon name="check" size={13} />
             <span>
               {source.meeting.synthetic
-                ? 'Synthetic transcript for this demo'
-                : 'Local preview · AI search not connected'}
+                ? 'Sample transcript'
+                : 'Text extracted · AI search not connected'}
             </span>
           </div>
         </>

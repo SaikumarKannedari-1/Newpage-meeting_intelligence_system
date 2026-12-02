@@ -1,9 +1,15 @@
 import { expect, test, type Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
 
-/** Open the responsive meeting library when it is behind a drawer. */
-async function openLibrary(page: Page) {
-  const trigger = page.getByRole('button', { name: 'Open meeting library', exact: true })
+/** Reveal inline transcript cards without opening conversation history. */
+async function openTranscripts(page: Page) {
+  const toggle = page.getByRole('button', { name: 'Manage transcripts', exact: true })
+  if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
+}
+
+/** Open the conversation sidebar when it is behind a mobile drawer. */
+async function openHistory(page: Page) {
+  const trigger = page.getByRole('button', { name: 'Open conversation history', exact: true })
   if (await trigger.isVisible()) await trigger.click()
 }
 
@@ -57,9 +63,7 @@ test('workspace fits the viewport and renders a reviewable layout', async ({
     const newConversation = await page
       .getByRole('button', { name: 'New conversation' })
       .boundingBox()
-    const libraryHeading = await page
-      .getByRole('heading', { name: 'Meeting library' })
-      .boundingBox()
+    const libraryHeading = await page.getByRole('heading', { name: 'Conversations' }).boundingBox()
     expect(newConversation!.y + newConversation!.height).toBeLessThan(libraryHeading!.y)
   }
   expect(
@@ -96,7 +100,7 @@ test('citations resolve cancellation and ownership to distinct stable turn IDs',
 })
 
 test('Monday selection changes claims and removes Wednesday citations', async ({ page }) => {
-  await openLibrary(page)
+  await openTranscripts(page)
   await page.getByRole('checkbox', { name: 'Include Pilot follow-up in question' }).uncheck()
   await closeDrawer(page)
   await expect(page.locator('.messages .assistant')).toContainText(
@@ -127,7 +131,7 @@ test('identity change clears restricted evidence, answers, draft, and stale requ
   await expect(page.locator('.scope-chips')).not.toContainText('Pilot follow-up')
   await expect(page.locator('#turn-wed-cancel')).toHaveCount(0)
   await expect(page.getByRole('textbox', { name: 'Ask about selected meetings' })).toBeEmpty()
-  await openLibrary(page)
+  await openTranscripts(page)
   await expect(page.getByRole('button', { name: 'Open Pilot follow-up transcript' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Open Pilot planning transcript' })).toBeVisible()
   await closeDrawer(page)
@@ -139,10 +143,10 @@ test('identity change clears restricted evidence, answers, draft, and stale requ
   await expect(page.locator('.messages')).not.toContainText('Priya owns')
 })
 
-test('upload validates lines, previews metadata, and opens a local-only transcript', async ({
+test('upload validates lines, previews metadata, and opens an extracted transcript', async ({
   page,
 }) => {
-  await openLibrary(page)
+  await openTranscripts(page)
   await page.getByRole('button', { name: 'Upload transcript', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: 'Upload transcript' })
   await dialog.getByLabel('Transcript file').setInputFiles({
@@ -151,7 +155,7 @@ test('upload validates lines, previews metadata, and opens a local-only transcri
     buffer: Buffer.from('[09:12] Priya: Hello\nThis line has no speaker or timestamp'),
   })
   await expect(dialog.getByRole('alert')).toContainText('Line 2')
-  await expect(dialog.getByRole('button', { name: 'Add to library' })).toBeDisabled()
+  await expect(dialog.getByRole('button', { name: 'Attach transcript' })).toBeDisabled()
   await dialog.getByLabel('Transcript file').setInputFiles({
     name: 'uploaded-review.txt',
     mimeType: 'text/plain',
@@ -162,8 +166,12 @@ test('upload validates lines, previews metadata, and opens a local-only transcri
   await expect(dialog.getByLabel('Transcript preview')).toContainText('3 turns parsed')
   await dialog.getByLabel('Meeting title', { exact: true }).fill('Uploaded review')
   await dialog.getByLabel('Meeting date', { exact: true }).fill('2026-02-26')
-  await dialog.getByRole('button', { name: 'Add to library' }).click()
+  await dialog.getByRole('button', { name: 'Attach transcript' }).click()
   await expect(dialog).not.toBeVisible()
+  await expect(
+    page.locator('.attachment-card').filter({ hasText: 'Uploaded review' }),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'Open Uploaded review transcript' }).click()
   await expect(page.getByRole('heading', { name: 'Uploaded review', exact: true })).toBeVisible()
   await expect(page.locator('.transcript-turn')).toHaveCount(3)
   await expect(page.locator('.transcript-turn').first()).toContainText(
@@ -171,7 +179,7 @@ test('upload validates lines, previews metadata, and opens a local-only transcri
   )
   await expect(page.locator('.evidence-content')).toContainText('AI search not connected')
   await closeDrawer(page)
-  await openLibrary(page)
+  await openTranscripts(page)
   await expect(page.getByRole('button', { name: 'Open Uploaded review transcript' })).toBeVisible()
   await page.getByRole('checkbox', { name: 'Include Pilot follow-up in question' }).uncheck()
   await page.getByRole('checkbox', { name: 'Include Pilot planning in question' }).uncheck()
@@ -187,16 +195,16 @@ test('upload validates lines, previews metadata, and opens a local-only transcri
 test('empty search, empty selection, unsupported questions, and follow-ups work', async ({
   page,
 }) => {
-  await openLibrary(page)
-  await page.getByRole('textbox', { name: 'Search meetings' }).fill('not-a-meeting')
-  await expect(page.getByRole('heading', { name: 'No matching meetings' })).toBeVisible()
+  await openTranscripts(page)
+  await page.getByRole('textbox', { name: 'Search transcripts' }).fill('not-a-meeting')
+  await expect(page.getByRole('heading', { name: 'No matching transcripts' })).toBeVisible()
   await page.getByRole('button', { name: 'Clear search', exact: true }).click()
   await page.getByRole('checkbox', { name: 'Include Pilot follow-up in question' }).uncheck()
   await page.getByRole('checkbox', { name: 'Include Pilot planning in question' }).uncheck()
   await closeDrawer(page)
   await expect(page.getByRole('button', { name: 'Send question' })).toBeDisabled()
   await expect(page.locator('.selection-warning')).toContainText('Select at least one meeting')
-  await openLibrary(page)
+  await openTranscripts(page)
   await page.getByRole('checkbox', { name: 'Include Pilot planning in question' }).check()
   await closeDrawer(page)
   await ask(page, 'What was the marketing budget?')
@@ -238,7 +246,7 @@ test('drawer Escape restores citation focus, question draft, and conversation sc
 })
 
 test('new conversation and multiline composer work', async ({ page }) => {
-  await openLibrary(page)
+  await openHistory(page)
   await page.getByRole('button', { name: 'New conversation' }).click()
   await expect(page.locator('.messages article')).toHaveCount(0)
   const composer = page.getByRole('textbox', { name: 'Ask about selected meetings' })
@@ -254,7 +262,7 @@ test('new conversation and multiline composer work', async ({ page }) => {
 test('dragged long transcripts load in readable batches and stay scoped to their importer', async ({
   page,
 }) => {
-  await openLibrary(page)
+  await openTranscripts(page)
   await page.getByRole('button', { name: 'Upload transcript', exact: true }).click()
   const text = Array.from(
     { length: 250 },
@@ -271,7 +279,8 @@ test('dragged long transcripts load in readable batches and stay scoped to their
   await expect(dialog.getByLabel('Transcript preview')).toContainText('250 turns parsed')
   await dialog.getByLabel('Meeting title', { exact: true }).fill('Long review')
   await dialog.getByLabel('Meeting date', { exact: true }).fill('2026-02-27')
-  await dialog.getByRole('button', { name: 'Add to library' }).click()
+  await dialog.getByRole('button', { name: 'Attach transcript' }).click()
+  await page.getByRole('button', { name: 'Open Long review transcript' }).click()
   await expect(page.locator('.transcript-turn')).toHaveCount(120)
   await page.getByRole('button', { name: 'Show next 120 turns' }).click()
   await expect(page.locator('.transcript-turn')).toHaveCount(240)
@@ -282,6 +291,6 @@ test('dragged long transcripts load in readable batches and stay scoped to their
   )
   await closeDrawer(page)
   await page.getByRole('combobox', { name: 'View as' }).selectOption('ravi')
-  await openLibrary(page)
+  await openTranscripts(page)
   await expect(page.getByRole('button', { name: 'Open Long review transcript' })).toHaveCount(0)
 })

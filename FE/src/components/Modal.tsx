@@ -8,12 +8,14 @@ export function Modal({
   children,
   className = '',
   open = true,
+  dismissible = true,
 }: {
   title: string
   onClose: () => void
   children: ReactNode
   className?: string
   open?: boolean
+  dismissible?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => {
@@ -27,9 +29,12 @@ export function Modal({
       ref={ref}
       className={`modal ${className}`}
       aria-label={title}
-      onCancel={onClose}
+      onCancel={(event) => {
+        event.preventDefault()
+        if (dismissible) onClose()
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onClose()
+        if (dismissible && event.target === event.currentTarget) onClose()
       }}
     >
       <div className="modal-heading">
@@ -37,6 +42,7 @@ export function Modal({
         <button
           className="icon-button"
           aria-label={`Close ${title.toLowerCase()}`}
+          disabled={!dismissible}
           onClick={onClose}
         >
           <Icon name="close" />

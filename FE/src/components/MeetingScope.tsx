@@ -17,7 +17,7 @@ export function MeetingScope({ meetings, selectedIds, onLibrary }: Props) {
           {selected.length} {selected.length === 1 ? 'meeting' : 'meetings'}
         </strong>
         <button className="mobile-only text-button" onClick={onLibrary}>
-          Change
+          Manage
         </button>
       </div>
       <div className="scope-chips" tabIndex={0} role="group" aria-label="Selected meetings">

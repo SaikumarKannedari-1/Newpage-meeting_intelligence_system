@@ -1,5 +1,8 @@
 import type { Turn } from './types'
 
+export const MAX_TRANSCRIPT_FILES = 10
+export const MAX_TRANSCRIPT_BYTES = 15 * 1024 * 1024
+
 /** Parse bracketed or bare timestamps followed by a speaker label and spoken text. */
 export function parseTranscript(content: string, revisionId: string): Turn[] {
   const turns: Turn[] = []
@@ -42,7 +45,17 @@ export function parseTranscript(content: string, revisionId: string): Turn[] {
 export async function previewTranscript(file: File): Promise<Turn[]> {
   if (!/\.txt$/i.test(file.name))
     throw new Error('Choose a .txt file. Export your transcript as plain text and try again.')
-  if (file.size > 5 * 1024 * 1024)
-    throw new Error('This file exceeds 5 MB. Split it into smaller .txt transcripts and try again.')
-  return parseTranscript(await file.text(), crypto.randomUUID())
+  if (file.size > MAX_TRANSCRIPT_BYTES)
+    throw new Error('A conversation can contain at most 15 MB of transcript files.')
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+  } catch {
+    throw new Error('Save this file as UTF-8 plain text and upload it again.')
+  }
+  for (const character of text) {
+    if (character.charCodeAt(0) < 32 && !'\t\r\n'.includes(character))
+      throw new Error('Binary/control characters are not allowed. Use UTF-8 plain text.')
+  }
+  return parseTranscript(text, crypto.randomUUID())
 }

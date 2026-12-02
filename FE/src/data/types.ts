@@ -8,6 +8,7 @@ export interface Turn {
 }
 
 export interface Meeting {
+  sizeBytes?: number
   id: string
   revisionId: string
   title: string

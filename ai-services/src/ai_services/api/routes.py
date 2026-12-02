@@ -7,6 +7,7 @@ from pydantic import BaseModel, ValidationError
 from werkzeug.exceptions import BadRequest
 
 from ai_services.api.schemas import CreateConversation, CreateMessage, RenameConversation
+from ai_services.ingestion.transcripts import extract_uploads
 from ai_services.storage.conversations import ConversationStore
 
 blueprint = Blueprint("conversations", __name__, url_prefix="/api/conversations")
@@ -45,9 +46,19 @@ def pagination_value(name: str, default: int, minimum: int, maximum: int) -> int
 
 @blueprint.post("")
 def create_conversation():
-    """Create an empty conversation and return its canonical resource location."""
-    body = validated_body(CreateConversation)
-    conversation = store().create(body.title)
+    """Create a JSON conversation or atomically create one with multipart TXT attachments."""
+    if request.mimetype == "multipart/form-data":
+        files = extract_uploads(request.files, request.form, allow_title=True)
+        try:
+            body = CreateConversation.model_validate(
+                {"title": request.form.get("title", "New conversation")}
+            )
+        except ValidationError as error:
+            raise BadRequest("title must contain 1–160 characters.") from error
+        conversation = store().create(body.title, files)
+    else:
+        body = validated_body(CreateConversation)
+        conversation = store().create(body.title)
     response = jsonify(conversation)
     response.status_code = 201
     response.headers["Location"] = url_for(
@@ -99,3 +110,35 @@ def add_message(conversation_id: UUID):
     if message is None:
         abort(404, description="Conversation not found.")
     return jsonify(message), 201
+
+
+@blueprint.post("/<uuid:conversation_id>/files")
+def upload_files(conversation_id: UUID):
+    """Extract and persist a multipart TXT batch for an existing conversation without inference."""
+    if request.mimetype != "multipart/form-data":
+        abort(415, description="Use multipart/form-data with a repeated 'files' field.")
+    if store().get(str(conversation_id)) is None:
+        abort(404, description="Conversation not found.")
+    files = extract_uploads(request.files, request.form)
+    saved = store().add_files(str(conversation_id), files)
+    if saved is None:
+        abort(404, description="Conversation not found.")
+    return jsonify(files=saved), 201
+
+
+@blueprint.get("/<uuid:conversation_id>/files")
+def list_files(conversation_id: UUID):
+    """List extraction metadata without returning large transcript bodies."""
+    files = store().list_files(str(conversation_id))
+    if files is None:
+        abort(404, description="Conversation not found.")
+    return jsonify(files=files)
+
+
+@blueprint.get("/<uuid:conversation_id>/files/<uuid:file_id>")
+def get_file(conversation_id: UUID, file_id: UUID):
+    """Return a stored file's extracted text and stable turns within its conversation scope."""
+    file = store().get_file(str(conversation_id), str(file_id))
+    if file is None:
+        abort(404, description="Transcript file not found in this conversation.")
+    return jsonify(file)

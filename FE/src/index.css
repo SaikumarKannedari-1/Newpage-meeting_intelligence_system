@@ -1,23 +1,23 @@
 :root {
-  font-family: 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
-  color: #243246;
-  background: #f6f5f1;
+  font-family: 'Poppins', sans-serif;
+  color: #21303f;
+  background: #f7f8f5;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-weight: 400;
-  font-size: 14px;
+  font-size: 15px;
   line-height: 1.5;
-  --canvas: #f6f5f1;
+  --canvas: #f7f8f5;
   --paper: #ffffff;
-  --ink: #243246;
-  --muted: #69737b;
-  --line: #e3e6e3;
-  --teal: #176b63;
-  --teal-dark: #10534d;
+  --ink: #21303f;
+  --muted: #62716d;
+  --line: #dde5df;
+  --teal: #0f766e;
+  --teal-dark: #115e59;
   --teal-wash: #e9f3ef;
-  --amber: #88601b;
+  --amber: #805b1d;
 }
 * {
   box-sizing: border-box;

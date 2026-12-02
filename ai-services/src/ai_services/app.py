@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify
+from flask import Flask, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import HTTPException
 
@@ -20,13 +20,21 @@ def create_app(config: dict | None = None) -> Flask:
     app.config.from_mapping(
         DATABASE_URL=os.environ.get("DATABASE_URL")
         or (f"sqlite:///{Path(app.instance_path) / 'conversations.sqlite3'}"),
-        MAX_CONTENT_LENGTH=64 * 1024,
+        MAX_CONTENT_LENGTH=16 * 1024 * 1024,
+        MAX_FORM_MEMORY_SIZE=256 * 1024,
+        MAX_FORM_PARTS=32,
     )
     if config:
         app.config.update(config)
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     app.extensions["conversation_store"] = ConversationStore(app.config["DATABASE_URL"])
     app.register_blueprint(blueprint)
+
+    @app.before_request
+    def limit_json_body() -> None:
+        """Retain the existing JSON limit while allowing bounded multipart upload overhead."""
+        if request.is_json:
+            request.max_content_length = 64 * 1024
 
     @app.errorhandler(HTTPException)
     def http_error(error: HTTPException):

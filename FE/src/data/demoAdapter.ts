@@ -9,6 +9,7 @@ export interface ImportInput {
 }
 export interface MeetingAdapter {
   listMeetings(identity: Identity): Meeting[]
+  restoreMeetings(identity: Identity, saved: Meeting[]): void
   importTranscript(identity: Identity, input: ImportInput): Promise<Meeting>
   ask(
     identity: Identity,
@@ -147,6 +148,17 @@ function createDemoAdapter(): MeetingAdapter {
   }
   return {
     listMeetings,
+    /** Restore saved local attachments with their original turn identities intact. */
+    restoreMeetings(identity, saved) {
+      for (const meeting of saved) {
+        if (
+          !meeting.synthetic &&
+          meeting.owner === identity &&
+          !meetings.some((item) => item.id === meeting.id)
+        )
+          meetings.push(meeting)
+      }
+    },
     /** Import already parsed text without claiming that an AI index has been created. */
     async importTranscript(identity, input) {
       const id = crypto.randomUUID()

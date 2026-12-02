@@ -4,8 +4,14 @@ import type { Citation, Meeting, Message } from '../data/types'
 import type { SaveStatus } from '../data/conversationsApi'
 import { CitationButton } from './CitationButton'
 import { Icon } from './Icon'
+import { TranscriptFiles } from './TranscriptFiles'
 
 interface Props {
+  threadId: string
+  openId: string | null
+  onToggleMeeting: (id: string) => void
+  onOpenMeeting: (meeting: Meeting) => void
+  onUpload: () => void
   meetings: Meeting[]
   selectedIds: string[]
   messages: Message[]
@@ -21,6 +27,11 @@ interface Props {
 
 /** Present questions, answer claims, and a persistent composer while preserving drawer scroll state. */
 export function Conversation({
+  threadId,
+  openId,
+  onToggleMeeting,
+  onOpenMeeting,
+  onUpload,
   meetings,
   selectedIds,
   messages,
@@ -34,23 +45,43 @@ export function Conversation({
   onRetrySave,
 }: Props) {
   const scroll = useRef<HTMLDivElement>(null)
-  const previousRender = useRef({ count: messages.length, pending })
+  const positions = useRef(new Map<string, number>())
+  const previousRender = useRef({ threadId, count: messages.length, pending })
   const selected = meetings.filter((meeting) => selectedIds.includes(meeting.id))
   const lastMessage = messages[messages.length - 1]
   useLayoutEffect(() => {
+    if (previousRender.current.threadId !== threadId) {
+      previousRender.current = { threadId, count: messages.length, pending }
+      if (scroll.current) scroll.current.scrollTop = positions.current.get(threadId) ?? 0
+      return
+    }
     if (
       previousRender.current.count === messages.length &&
       previousRender.current.pending === pending
     )
       return
-    previousRender.current = { count: messages.length, pending }
+    previousRender.current = { threadId, count: messages.length, pending }
     if (scroll.current) scroll.current.scrollTop = messages.length ? scroll.current.scrollHeight : 0
-  }, [messages.length, pending])
+  }, [threadId, messages.length, pending])
 
   return (
     <main className="conversation-pane">
-      <div className="conversation-scroll" ref={scroll}>
+      <div
+        className="conversation-scroll"
+        ref={scroll}
+        onScroll={() => {
+          if (scroll.current) positions.current.set(threadId, scroll.current.scrollTop)
+        }}
+      >
         <div className="conversation-inner">
+          <TranscriptFiles
+            threadId={threadId}
+            meetings={meetings}
+            selectedIds={selectedIds}
+            openId={openId}
+            onToggle={onToggleMeeting}
+            onOpen={onOpenMeeting}
+          />
           {!messages.length && (
             <div className="conversation-empty">
               <span className="intro-icon">
@@ -58,15 +89,14 @@ export function Conversation({
               </span>
               <h2>What do you need to know?</h2>
               <p>
-                Ask about decisions, ownership, or what changed. Follow each source back to the
-                transcript.
+                Attach a transcript or explore the sample meetings. Follow each answer back to its
+                original words.
               </p>
             </div>
           )}
           {messages.length > 0 && (
             <p className="conversation-label">
-              {messages[0]?.id === 'example-question' ? 'Example conversation' : 'Conversation'}
-              <span>Local demo</span>
+              {messages[0]?.id === 'example-question' ? 'Sample conversation' : 'Conversation'}
             </p>
           )}
           <div className="messages" aria-busy={pending} aria-label="Conversation">
@@ -79,7 +109,7 @@ export function Conversation({
                   <strong>{message.role === 'user' ? 'You' : 'Meeting Intelligence'}</strong>
                   {message.role === 'assistant' && (
                     <span className="answer-label">
-                      {message.failed ? 'Request failed' : 'Demo answer'}
+                      {message.failed ? 'Request failed' : 'Sample answer'}
                     </span>
                   )}
                 </div>
@@ -166,7 +196,7 @@ export function Conversation({
             role={saveStatus === 'error' ? 'alert' : 'status'}
           >
             {saveStatus === 'saving' ? (
-              'Saving question to API…'
+              'Saving your question…'
             ) : (
               <>
                 <span>Latest question was not saved. {saveError}</span>
@@ -212,10 +242,21 @@ export function Conversation({
             }}
           />
           <div className="composer-bottom">
-            <span>
-              {selected.length} included <span>·</span> Enter to send <span>·</span> Shift + Enter
-              for a new line
-            </span>
+            <div className="composer-tools">
+              <button
+                type="button"
+                className="composer-attach"
+                aria-label="Upload transcript"
+                title="Upload a .txt transcript"
+                onClick={onUpload}
+              >
+                <Icon name="plus" size={22} />
+              </button>
+              <span>
+                {selected.length} {selected.length === 1 ? 'transcript' : 'transcripts'} included
+              </span>
+            </div>
+            <span className="keyboard-hint">Enter to send · Shift + Enter for a new line</span>
             <button
               type="submit"
               className="send-button"
@@ -227,7 +268,7 @@ export function Conversation({
           </div>
         </form>
         <p className="composer-note">
-          Local demo answers supported questions only. Always verify the source.
+          Sample Q&A. Uploaded transcripts support reading and search.
         </p>
       </div>
     </main>
