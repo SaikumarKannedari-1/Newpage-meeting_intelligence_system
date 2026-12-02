@@ -9,6 +9,12 @@ from tests.fakes import ReadyPreflight
 
 
 @pytest.fixture(autouse=True)
+def offline_langfuse(monkeypatch):
+    """Keep generic tests independent of developer telemetry credentials; dedicated tests inject their own SDK."""
+    monkeypatch.setenv("LANGFUSE_ENABLED", "false")
+
+
+@pytest.fixture(autouse=True)
 def offline_preflight(monkeypatch):
     """Inject provider checks for existing route tests; preflight tests instantiate the real service."""
 

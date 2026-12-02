@@ -1,5 +1,6 @@
 """Validate exact OpenAI request text and one correctly mapped finite embedding per chunk offline."""
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -142,6 +143,18 @@ def test_client_uses_bounded_timeout_and_explicit_retries(monkeypatch):
     factory.return_value.close.assert_called_once()
 
 
+def test_embedding_request_accepts_remaining_qa_timeout():
+    """Forward a request-specific deadline cap without altering normal ingestion defaults."""
+    embedder, client = embedder_with(response((0,)))
+    embedder.embed(["Protected question"], timeout=2.5)
+    client.embeddings.create.assert_called_once_with(
+        model="text-embedding-3-small",
+        input=["Protected question"],
+        encoding_format="float",
+        timeout=2.5,
+    )
+
+
 def test_client_setup_and_cleanup_errors_do_not_expose_provider_details(monkeypatch, caplog):
     """Sanitize client construction and prevent cleanup errors from replacing a useful job failure."""
     monkeypatch.setattr(
@@ -154,3 +167,53 @@ def test_client_setup_and_cleanup_errors_do_not_expose_provider_details(monkeypa
     client.close.side_effect = OSError("private-key")
     embedder.close()
     assert "private-key" not in caplog.text
+
+
+def embedding_response(**extra):
+    """Build a minimal SDK-shaped embedding response for one input."""
+    return SimpleNamespace(
+        model="text-embedding-3-small",
+        data=[SimpleNamespace(index=0, embedding=[0.1] * 1536)],
+        **extra,
+    )
+
+
+def test_embedding_log_reports_tokens_and_latency_without_text(caplog):
+    """Make embedding cost visible while keeping the embedded text out of logs."""
+    client = Mock()
+    client.embeddings.create.return_value = embedding_response(
+        usage=SimpleNamespace(total_tokens=7)
+    )
+    embedder = OpenAIEmbedder(EmbeddingSettings(api_key="k"), client=client)
+    with caplog.at_level(logging.INFO, logger="ai_services.ingestion.embeddings"):
+        embedder.embed(["private transcript text"])
+    assert "tokens=7 latency_ms=" in caplog.text and "private transcript" not in caplog.text
+
+
+def test_embedding_log_reports_unknown_tokens_for_missing_or_malformed_usage(caplog):
+    """Never fail or log doubles when the provider omits usage metadata."""
+    for usage in (
+        None,
+        SimpleNamespace(total_tokens=True),
+        SimpleNamespace(total_tokens=-1),
+        Mock(),
+    ):
+        client = Mock()
+        client.embeddings.create.return_value = embedding_response(usage=usage)
+        embedder = OpenAIEmbedder(EmbeddingSettings(api_key="k"), client=client)
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="ai_services.ingestion.embeddings"):
+            embedder.embed(["text"])
+        assert "tokens=- latency_ms=" in caplog.text
+
+
+def test_embedding_provider_failure_is_tagged_with_a_reason():
+    """Let the request-failure log name the provider cause without reflecting its message."""
+    error = RuntimeError("private-key private-transcript")
+    error.status_code, error.code = 401, "invalid_api_key"
+    client = Mock()
+    client.embeddings.create.side_effect = error
+    embedder = OpenAIEmbedder(EmbeddingSettings(api_key="k"), client=client)
+    with pytest.raises(EmbeddingError) as failure:
+        embedder.embed(["text"])
+    assert failure.value.reason == "embedding_provider_invalid_api_key"

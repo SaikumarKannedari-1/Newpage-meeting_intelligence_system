@@ -2,10 +2,12 @@
 
 import logging
 from math import isfinite
+from time import perf_counter
 
 from openai import OpenAI, OpenAIError
 
 from ai_services.config.embeddings import EMBEDDING_DIMENSION, EmbeddingSettings
+from ai_services.observability.qa_tracing import embedding_usage, stage
 
 logger = logging.getLogger(__name__)
 
@@ -93,20 +95,23 @@ class OpenAIEmbedder:
                 "OpenAI embedding client could not initialize. Check backend provider settings."
             ) from None
 
-    def embed(self, texts: list[str]) -> list[list[float]]:
-        """Send the exact prepared text and validate response indices, model and vector shape."""
+    @stage("query.embedding", "embedding")
+    def embed(self, texts: list[str], *, timeout: float | None = None) -> list[list[float]]:
+        """Validate exact-text vectors and optionally cap a Q&A request by its remaining deadline."""
         if (
             not texts
             or len(texts) > 64
             or any(not isinstance(text, str) or not text.strip() for text in texts)
         ):
             raise EmbeddingError("Embed between 1 and 64 nonempty protected chunks per batch.")
+        started = perf_counter()
         try:
             # Default output size is 1536; do not transform text or request a reduced dimension.
             response = self.client.embeddings.create(
                 model=self.settings.model,
                 input=texts,
                 encoding_format="float",
+                **({"timeout": timeout} if timeout is not None else {}),
             )
         except (OpenAIError, OSError, ValueError, RuntimeError) as error:
             status = getattr(error, "status_code", None)
@@ -118,7 +123,9 @@ class OpenAIEmbedder:
                 provider_code,
                 self.settings.model,
             )
-            raise EmbeddingError(message) from None
+            failure = EmbeddingError(message)
+            failure.reason = f"embedding_provider_{provider_code}"
+            raise failure from None
         if getattr(response, "model", None) != self.settings.model:
             raise EmbeddingError(
                 "Embedding response model does not match the configured embedding model."
@@ -137,11 +144,16 @@ class OpenAIEmbedder:
                 )
             vectors[index] = getattr(item, "embedding", None)
         validate_vectors(vectors, len(texts), self.settings.dimension)
+        # Only a real integer count is logged; doubles and malformed metadata report "-".
+        tokens = getattr(getattr(response, "usage", None), "total_tokens", None)
+        embedding_usage(self.settings.model, tokens)
         logger.info(
-            "OpenAI embeddings generated model=%s chunks=%s dimension=%s",
+            "OpenAI embeddings generated model=%s chunks=%s dimension=%s tokens=%s latency_ms=%.0f",
             self.settings.model,
             len(vectors),
             self.settings.dimension,
+            tokens if type(tokens) is int and tokens >= 0 else "-",
+            (perf_counter() - started) * 1000,
         )
         return vectors
 

@@ -6,6 +6,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 from pymilvus import MilvusException
+from pymilvus.client.search_result import Hit
 
 from ai_services.ingestion.embeddings import EmbeddingError
 
@@ -18,8 +19,8 @@ class FakeEmbedder:
         self.calls = []
         self.fail_on_call = None
 
-    def embed(self, texts):
-        """Generate correctly sized finite vectors, with an optional recoverable batch failure."""
+    def embed(self, texts, *, timeout=None):
+        """Generate vectors offline, accepting the production Q&A deadline argument."""
         self.calls.append(list(texts))
         if len(self.calls) == self.fail_on_call:
             raise EmbeddingError("Synthetic embedding failure; retry this meeting.")
@@ -59,13 +60,21 @@ class FakeChunkClient:
         scopes = {
             key: json.loads(value) for key, value in re.findall(r'(\w+) == ("[^"]*")', expression)
         }
-        identities = json.loads(expression.split("chunk_id in ", 1)[1])
+        identities = (
+            json.loads(expression.split("chunk_id in ", 1)[1])
+            if "chunk_id in " in expression
+            else list(self.records)
+        )
         rows = [
             {key: deepcopy(record[key]) for key in kwargs["output_fields"]}
             for identity in identities
             if (record := self.records.get(identity))
             and all(record[key] == value for key, value in scopes.items())
         ]
+        if "chunk_index >= " in expression:
+            low = int(re.search(r"chunk_index >= (\d+)", expression)[1])
+            high = int(re.search(r"chunk_index <= (\d+)", expression)[1])
+            rows = [row for row in rows if low <= row["chunk_index"] <= high]
         if rows and self.corruption:
             if self.corruption == "duplicate":
                 rows = [rows[0], rows[0]]
@@ -76,6 +85,29 @@ class FakeChunkClient:
             else:
                 rows[0][self.corruption] = "incorrect-value"
         return rows
+
+    def hybrid_search(self, **kwargs):
+        """Return scoped deterministic candidates using real SDK requests without simulating relevance quality."""
+        request = kwargs["reqs"][0]
+        scopes = {
+            key: json.loads(value) for key, value in re.findall(r'(\w+) == ("[^"]*")', request.expr)
+        }
+        records = sorted(self.records.values(), key=lambda row: row["chunk_index"])
+        # Real pymilvus 3 hits key the primary key by its field name, not by "id".
+        return [
+            [
+                Hit(
+                    {
+                        "chunk_id": row["chunk_id"],
+                        "distance": 0.0,
+                        "entity": {key: deepcopy(row[key]) for key in kwargs["output_fields"]},
+                    },
+                    pk_name="chunk_id",
+                )
+                for row in records
+                if all(row[key] == value for key, value in scopes.items())
+            ][: kwargs["limit"]]
+        ]
 
 
 class FakeMilvus:

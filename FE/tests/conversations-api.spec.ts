@@ -7,7 +7,7 @@ test('questions persist and new conversations have independent files and IDs', a
   expect((await ask(page, 'Who will share the notes?')).status()).toBe(201)
   expect((await ask(page, 'What was reviewed?')).status()).toBe(201)
   const saved = await (await page.request.get('/api/conversations/' + first.id)).json()
-  expect(saved.messages.map((message: { content: string }) => message.content)).toEqual([
+  expect(saved.messages.filter((message: { role: string }) => message.role === 'user').map((message: { content: string }) => message.content)).toEqual([
     'Who will share the notes?',
     'What was reviewed?',
   ])
@@ -19,10 +19,10 @@ test('questions persist and new conversations have independent files and IDs', a
   expect((await ask(page, 'What are the next steps?')).status()).toBe(201)
   expect(
     (await (await page.request.get('/api/conversations/' + second.id)).json()).messages,
-  ).toHaveLength(1)
+  ).toHaveLength(2)
 })
 
-test('failed message saves retry without claiming a generated answer', async ({ page }) => {
+test('failed questions retry through the agent without claiming a generated answer', async ({ page }) => {
   await page.goto('/')
   const conversation = await uploadText(page)
   await page.route('**/messages', (route) =>
@@ -35,14 +35,14 @@ test('failed message saves retry without claiming a generated answer', async ({ 
     }),
   )
   expect((await ask(page, 'Who will share the notes?')).status()).toBe(503)
-  await expect(page.locator('.save-status.error')).toContainText('Latest question was not saved')
+  await expect(page.locator('.request-error')).toContainText('Conversation storage is unavailable')
   await expect(page.locator('.messages .citation')).toHaveCount(0)
   await page.unroute('**/messages')
   const retry = page.waitForResponse((response) => response.url().endsWith('/messages'))
-  await page.getByRole('button', { name: 'Retry saving', exact: true }).click()
+  await page.getByRole('button', { name: 'Retry question', exact: true }).click()
   expect((await retry).status()).toBe(201)
-  await expect(page.locator('.save-status')).toHaveCount(0)
+  await expect(page.locator('.request-error')).toHaveCount(0)
   expect(
     (await (await page.request.get('/api/conversations/' + conversation.id)).json()).messages,
-  ).toHaveLength(1)
+  ).toHaveLength(2)
 })

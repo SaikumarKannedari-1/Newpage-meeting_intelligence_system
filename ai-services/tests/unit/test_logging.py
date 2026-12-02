@@ -54,3 +54,17 @@ def test_upload_logs_report_counts_without_transcript_text(client, caplog):
     assert "Transcript upload extracted and saved files=1 bytes=" in caplog.text
     assert "private transcript content" not in caplog.text
     assert "private.txt" not in caplog.text
+
+
+def test_provider_debug_payloads_are_suppressed_while_service_events_remain(app, caplog):
+    """Override inherited SDK debug settings without hiding safe application-stage diagnostics."""
+    providers = ("openai", "httpx", "httpcore", "langchain", "langchain_core", "langsmith")
+    for name in providers:
+        logging.getLogger(name).setLevel(logging.DEBUG)
+    configure_logging(app, colors=False)
+    with caplog.at_level(logging.DEBUG):
+        for name in providers:
+            logging.getLogger(name).debug("private-provider-payload")
+        logging.getLogger("ai_services").info("qa.safe_stage_checked")
+    assert "private-provider-payload" not in caplog.text
+    assert "qa.safe_stage_checked" in caplog.text

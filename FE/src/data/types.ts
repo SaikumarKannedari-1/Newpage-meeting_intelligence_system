@@ -41,6 +41,8 @@ export interface Citation {
   meetingId: string
   revisionId: string
   turnId: string
+  chunkId?: string
+  quote?: string
 }
 
 export interface Claim {
@@ -50,8 +52,11 @@ export interface Claim {
 }
 
 export interface Answer {
+  status?: 'answered' | 'insufficient_evidence'
   claims: Claim[]
   limited?: boolean
+  /** Points the server could not verify against the transcript and therefore left out. */
+  omitted?: number
 }
 
 export interface Message {
@@ -62,6 +67,9 @@ export interface Message {
   meetingIds: string[]
   failed?: boolean
   retryQuestion?: string
+  requestId?: string
+  /** Server request ID of a failed answer, shown as a short reference for support. */
+  reference?: string
 }
 
 export interface EvidenceSource {

@@ -150,10 +150,10 @@ class BackendSupervisor:
                 pass
 
     def shutdown(self) -> None:
-        """Terminate both children, allow bounded worker completion, then reap remaining owned processes."""
+        """Interrupt Flask for normal exit/telemetry flush and allow bounded worker termination."""
         logger.info("backend.shutdown phase=START")
-        for process in self.children.values():
-            self.signal_child(process, signal.SIGTERM)
+        for name, process in self.children.items():
+            self.signal_child(process, signal.SIGINT if name == "api" else signal.SIGTERM)
         deadline = monotonic() + self.settings.shutdown_timeout
         while any(process.poll() is None for process in self.children.values()):
             if self.force.is_set() or monotonic() >= deadline:

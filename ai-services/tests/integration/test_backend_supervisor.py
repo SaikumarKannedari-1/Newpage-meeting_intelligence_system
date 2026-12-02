@@ -45,6 +45,7 @@ def stop(signum, frame):
     \"\"\"Exit on the same signal used for the supervised Flask process.\"\"\"
     raise SystemExit(0)
 signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGINT, stop)
 server = socket.socket()
 server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 server.bind(('127.0.0.1', {port}))

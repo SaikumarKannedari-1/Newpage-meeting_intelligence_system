@@ -12,19 +12,27 @@ from ai_services.observability.context import RequestContextFilter
 
 
 class ServiceFormatter(logging.Formatter):
-    """Keep the useful event first and append request correlation only when a request is active."""
+    """Keep the useful event first and append bound IDs and request correlation when present."""
 
     def format(self, record: logging.LogRecord) -> str:
-        """Avoid duplicate request fields and meaningless placeholders on startup or worker logs."""
+        """Append bound fields and the request ID, skipping any already written in the message."""
         message = super().format(record)
+        text = record.getMessage()
+        extras = [
+            f"{key}={value}"
+            for key, value in getattr(record, "log_fields", {}).items()
+            if f"{key}=" not in text
+        ]
         correlation = getattr(record, "request_id", "-")
-        if correlation != "-" and "request_id=" not in record.getMessage():
-            return f"{message} request_id={correlation}"
-        return message
+        if correlation != "-" and "request_id=" not in text:
+            extras.append(f"request_id={correlation}")
+        return f"{message} {' '.join(extras)}" if extras else message
 
 
 def configure_logging(app: Flask, *, colors: bool = True) -> None:
-    """Install one service handler, retaining root propagation for hosting and test tools."""
+    """Install colored service events and suppress SDK debug output that could contain model payloads."""
+    for name in ("openai", "httpx", "httpcore", "langchain", "langchain_core", "langsmith"):
+        logging.getLogger(name).setLevel(logging.WARNING)
     service_logger = logging.getLogger("ai_services")
     for handler in service_logger.handlers[:]:
         if getattr(handler, "_meeting_intelligence_handler", False):

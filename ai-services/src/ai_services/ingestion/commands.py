@@ -5,14 +5,17 @@ import signal
 import sqlite3
 from dataclasses import asdict
 from threading import Event
+from uuid import uuid4
 
 import click
 from flask import Flask
+from langsmith import tracing_context
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import BadRequest
 
 from ai_services.ingestion.indexing import TranscriptIndexer, index_meeting
 from ai_services.ingestion.worker import IngestionWorker, worker_lock
+from ai_services.observability.qa_tracing import annotate, observation
 
 
 def register_indexing_commands(app: Flask) -> None:
@@ -22,17 +25,36 @@ def register_indexing_commands(app: Flask) -> None:
     @click.option("--session-id", required=True, type=click.UUID)
     @click.option("--meeting-id", required=True, type=click.UUID)
     def index_transcript(session_id, meeting_id) -> None:
-        """Embed/upsert one existing attachment and print verified IDs without changing SQLite status."""
+        """Trace manual indexing and print verified IDs without changing SQLite status."""
         indexer = None
         try:
             indexer = TranscriptIndexer(app.config, app.extensions["milvus"])
-            with worker_lock(app.extensions["conversation_store"]):
+            with (
+                worker_lock(app.extensions["conversation_store"]),
+                observation(
+                    "ingestion.meeting",
+                    connection=app.extensions["langfuse"],
+                    metadata={
+                        "tenant_id": app.extensions["conversation_store"].tenant_id,
+                        "session_id": str(session_id),
+                        "meeting_id": str(meeting_id),
+                        "job_attempt_id": str(uuid4()),
+                        "manual": True,
+                    },
+                ),
+                tracing_context(enabled=False, parent=False),
+            ):
                 result = index_meeting(
                     app.extensions["conversation_store"],
                     str(session_id),
                     str(meeting_id),
                     app.config,
                     indexer,
+                )
+                annotate(
+                    ingestion_status="verified",
+                    verified=result.verified,
+                    chunk_count=len(result.chunk_ids),
                 )
             click.echo(app.json.dumps({**asdict(result), "sqlite_status_changed": False}))
         except (ValueError, RuntimeError) as error:
@@ -48,6 +70,7 @@ def register_indexing_commands(app: Flask) -> None:
             if indexer is not None:
                 indexer.close()
             app.extensions["milvus"].close()
+            app.extensions["langfuse"].close()
 
     @app.cli.command("ingestion-worker")
     @click.option(
@@ -59,7 +82,7 @@ def register_indexing_commands(app: Flask) -> None:
         "--poll-interval", type=click.FloatRange(min=0.1, max=10), default=1.0, show_default=True
     )
     def ingestion_worker(once: bool, poll_interval: float) -> None:
-        """Run the single durable worker explicitly, independently from Flask's development reloader."""
+        """Run one durable worker with process-owned telemetry and graceful shutdown."""
         worker = None
         stop = Event()
         previous_handler = None
@@ -87,7 +110,10 @@ def register_indexing_commands(app: Flask) -> None:
 
         try:
             worker = IngestionWorker(
-                app.extensions["conversation_store"], app.config, app.extensions["milvus"]
+                app.extensions["conversation_store"],
+                app.config,
+                app.extensions["milvus"],
+                telemetry=app.extensions["langfuse"],
             )
             previous_handler = signal.signal(signal.SIGTERM, stop_worker)
             result = worker.run(
@@ -111,3 +137,4 @@ def register_indexing_commands(app: Flask) -> None:
             if worker is not None:
                 worker.close()
             app.extensions["milvus"].close()
+            app.extensions["langfuse"].close()

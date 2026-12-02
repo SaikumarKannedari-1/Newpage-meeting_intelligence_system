@@ -16,6 +16,7 @@ from ai_services.ingestion.embeddings import OpenAIEmbedder, validate_vectors
 from ai_services.ingestion.preparation import prepare_meeting
 from ai_services.ingestion.tokenizer import DEFAULT_TOKENIZER_PATH, load_tokenizer
 from ai_services.observability.diagnostics import operation
+from ai_services.observability.qa_tracing import observation
 from ai_services.storage.conversations import ConversationStore
 from ai_services.storage.transcript_chunks import TranscriptChunkStore
 
@@ -106,24 +107,42 @@ class TranscriptIndexer:
         for start in range(0, len(chunks), self.options.batch_size):
             ensure_active()
             batch = chunks[start : start + self.options.batch_size]
-            with operation(
-                logger,
-                "ingestion.embed",
-                meeting_id=batch[0].meeting_id,
-                batch_index=start // self.options.batch_size,
-                chunks=len(batch),
-                model=self.embedding.model,
-                dimension=self.embedding.dimension,
+            with (
+                observation(
+                    "ingestion.embed",
+                    metadata={
+                        "batch_index": start // self.options.batch_size,
+                        "batch_chunks": len(batch),
+                    },
+                ),
+                operation(
+                    logger,
+                    "ingestion.embed",
+                    meeting_id=batch[0].meeting_id,
+                    batch_index=start // self.options.batch_size,
+                    chunks=len(batch),
+                    model=self.embedding.model,
+                    dimension=self.embedding.dimension,
+                ),
             ):
                 vectors = self.embedder.embed([chunk.chunk_text for chunk in batch])
                 validate_vectors(vectors, len(batch), self.embedding.dimension)
             ensure_active()
-            with operation(
-                logger,
-                "ingestion.upsert",
-                meeting_id=batch[0].meeting_id,
-                batch_index=start // self.options.batch_size,
-                chunks=len(batch),
+            with (
+                observation(
+                    "ingestion.upsert",
+                    metadata={
+                        "batch_index": start // self.options.batch_size,
+                        "batch_chunks": len(batch),
+                    },
+                ),
+                operation(
+                    logger,
+                    "ingestion.upsert",
+                    meeting_id=batch[0].meeting_id,
+                    batch_index=start // self.options.batch_size,
+                    chunks=len(batch),
+                ),
             ):
                 self.store.upsert(batch, vectors)
             # Vectors are transient batch data, never included in results or graph state.
@@ -151,9 +170,11 @@ class TranscriptIndexer:
         )
 
     def index(self, chunks: list[PreparedChunk], *, ensure_active) -> IndexingResult:
-        """Preserve manual indexing by composing the same write and verify stages used by LangGraph."""
-        self.embed_and_upsert(chunks, ensure_active=ensure_active)
-        return self.verify(chunks, ensure_active=ensure_active)
+        """Trace manual indexing with the same write and verification stages used by LangGraph."""
+        with observation("ingestion.embed_and_upsert"):
+            self.embed_and_upsert(chunks, ensure_active=ensure_active)
+        with observation("ingestion.verify"):
+            return self.verify(chunks, ensure_active=ensure_active)
 
     def close(self) -> None:
         """Release only an embedder created by this indexer, keeping shared Milvus ownership external."""

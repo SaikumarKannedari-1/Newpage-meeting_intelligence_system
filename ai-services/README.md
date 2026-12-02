@@ -738,6 +738,58 @@ upload file/byte counts, and storage failures are logged to stderr. Request bodi
 transcript text, filenames, query strings, and credentials are excluded from these
 application logs. Werkzeug retains its own development-server access logs.
 
+### Q&A events
+
+Every service log line emitted while answering a question carries `session_id` and
+`exchange_id`, appended automatically (plus `request_id`), so one grep follows a
+question through retrieval, model calls, review and storage. Q&A events:
+
+| Event | Meaning |
+|---|---|
+| `qa.request_started` / `qa.request_complete` | Start, and a summary with `status`, `duration_ms`, `model_calls` and the `input_tokens`, `output_tokens`, `cached_tokens` totals (the review call is included). |
+| `qa.llm_usage` | One line per model call: `node` (`draft` or `review`), `model`, token counts and `latency_ms`. Tokens read `-` when the provider reports none. |
+| `retrieval.search_complete` | `chunks`, candidate `pool`, and `embed_ms`, `milvus_ms`, `duration_ms`. |
+| `qa.tool_complete`, `qa.draft_complete`, `qa.review_complete` | Stage completion with `duration_ms`. |
+| `qa.answer_rejected reason=<code>` | A guard refused model output. The code and counts say which one (table below). |
+| `qa.request_failed ... reason=<code>` | The final failure line repeats the same `reason`, with duration and token totals. |
+| `qa.prompt_rule applied=person_placeholder` | The question contained a masked `<PERSON>`, so the placeholder rule was added to the prompt. |
+| `qa.draft_normalized` | A known misplaced field (`missing_detail` at the top level) was moved onto its claims. |
+| `qa.citations_repaired` | A citation's IDs were wrong but its quote appeared in exactly one retrieved turn, so it was pointed there (`chunk_ids_fixed`, `turn_ids_fixed`). The quote must still match verbatim. |
+| `qa.partial_answer verified=N omitted=M reasons=...` | Some claims failed verification and were left out; the rest were returned. `omitted` is also in the answer JSON so the UI can say so. |
+| `qa.auto_retry reason=... next_attempt=N` | A verification check rejected the answer for a reason a second attempt often fixes, so the whole question was run again (see `QA_AUTO_RETRIES`). |
+| `qa.request_replayed` | An idempotent retry returned the stored answer without model calls. |
+
+The model is shown short references (`C3` for a chunk, `C3.T2` for a turn) instead of 64-character
+chunk IDs and long turn IDs, because models mis-copy long identifiers, especially across several
+meetings. References are translated back to real IDs server-side; storage, validation and the UI
+only ever see real IDs.
+
+Each claim is verified independently. A claim that fails a local check or is judged unsupported by the
+independent reviewer is left out and counted in `omitted`; nothing unverified is ever returned. The
+request fails only when evidence claims were submitted and none survived, or when the reviewer returns
+unusable output. Failures caused by the model's own output (verification, structure, citation and
+wording checks) are retried automatically up to `QA_AUTO_RETRIES` times (default 1); budget, provider,
+search, configuration and unavailable-evidence failures are not retried. `qa.request_complete` and
+`qa.request_failed` report `attempts` and token totals summed across attempts.
+
+Rejection `reason` codes: `invalid_tool_response`, `inconsistent_tool_call_ids`,
+`unavailable_tool`, `tool_call_limit`, `model_call_limit`, `context_budget_exceeded`,
+`invalid_structured_output` (with `fields=location:type`, never values),
+`citation_not_in_retrieved_evidence`, `no_supported_observation`, `chunk_not_retrieved`,
+`turn_not_in_chunk`, `passage_unresolved`, `quote_not_verbatim` (`matches_after_normalizing=True`
+means only whitespace, case or punctuation differs; `False` means a paraphrase),
+`cited_meeting_unavailable`, `cited_turn_unavailable`, `absence_claim_from_partial_search`,
+`ambiguous_speaker_alias`, `speaker_marker_not_cited`, and for the independent reviewer
+`review_provider_error`, `review_malformed_response`, `review_schema_violation`,
+`review_index_mismatch`, `review_claim_unsupported` (with `unsupported_claims=[indices]`).
+Retrieval adds `retrieval.invalid_evidence reason=...`, and failures tagged
+`milvus_search_failed`, `milvus_context_failed` or `embedding_provider_<code>`.
+
+These lines contain identifiers, field names, types, counts and timings only. Claim
+text, quotes, passages, questions and model output are never logged, and the names of
+unexpected model-chosen fields are replaced with `<unexpected-field>`. Cost in dollars is
+deliberately not computed because provider prices change; derive it from the token counts.
+
 Set `LOG_LEVEL=DEBUG` (or another standard Python log level) in the backend `.env`
 to change verbosity. Set `LOG_COLORS=false` for plain console output when collecting
 logs. Restart Flask after changing these settings. Repeated app initialization

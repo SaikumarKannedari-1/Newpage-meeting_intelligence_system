@@ -9,6 +9,7 @@ from ai_services.guardrails.privacy import TextMasker, build_masker
 from ai_services.ingestion.chunking import PreparedChunk, prepare_chunks
 from ai_services.ingestion.tokenizer import DEFAULT_TOKENIZER_PATH, load_tokenizer
 from ai_services.ingestion.transcripts import extract_file
+from ai_services.observability.qa_tracing import annotate, observation
 from ai_services.storage.conversations import ConversationStore
 
 
@@ -56,19 +57,24 @@ def prepare_meeting(
     *,
     masker: TextMasker | None = None,
 ) -> list[PreparedChunk]:
-    """Prepare scoped original turns without SQL writes, preserving the manual indexing interface."""
-    turns, filename = load_meeting_turns(store, session_id, meeting_id)
+    """Prepare scoped original turns with content-free traces for the manual indexing interface."""
+    with observation("ingestion.load_and_parse"):
+        turns, filename = load_meeting_turns(store, session_id, meeting_id)
+        annotate(turn_count=len(turns))
     encoding = load_tokenizer(str(config.get("TOKENIZER_PATH") or DEFAULT_TOKENIZER_PATH))
     protector = masker if masker is not None else build_masker(config)
     try:
-        return prepare_chunks(
-            turns,
-            meeting_id=meeting_id,
-            tenantid=store.tenant_id,
-            sessionid=session_id,
-            source_filename=filename,
-            masker=protector,
-            encoding=encoding,
-        )
+        with observation("ingestion.prepare_chunks"):
+            chunks = prepare_chunks(
+                turns,
+                meeting_id=meeting_id,
+                tenantid=store.tenant_id,
+                sessionid=session_id,
+                source_filename=filename,
+                masker=protector,
+                encoding=encoding,
+            )
+            annotate(chunk_count=len(chunks))
+            return chunks
     except ValueError as error:
         raise PreparationError(f"{filename}: {error}") from None

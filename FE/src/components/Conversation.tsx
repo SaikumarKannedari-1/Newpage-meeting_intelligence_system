@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
 import type { Citation, Meeting, Message } from '../data/types'
-import type { SaveStatus } from '../data/conversationsApi'
 import { CitationButton } from './CitationButton'
 import { Icon } from './Icon'
 import { TranscriptFiles } from './TranscriptFiles'
@@ -23,9 +22,7 @@ interface Props {
   onDraft: (value: string) => void
   onAsk: (question: string) => void
   onCitation: (citation: Citation) => void
-  saveStatus: SaveStatus
-  saveError: string
-  onRetrySave: () => void
+  onRetryQuestion: (message: Message) => void
 }
 
 /** Present questions, answer claims, and a persistent composer while preserving drawer scroll state. */
@@ -47,14 +44,13 @@ export function Conversation({
   onDraft,
   onAsk,
   onCitation,
-  saveStatus,
-  saveError,
-  onRetrySave,
+  onRetryQuestion,
 }: Props) {
   const scroll = useRef<HTMLDivElement>(null)
   const positions = useRef(new Map<string, number>())
   const previousRender = useRef({ threadId, count: messages.length, pending })
   const selected = meetings.filter((meeting) => selectedIds.includes(meeting.id))
+  const ready = selected.length > 0 && selected.every((meeting) => meeting.ingestionStatus === 'ready')
   const lastMessage = messages[messages.length - 1]
   useLayoutEffect(() => {
     if (previousRender.current.threadId !== threadId) {
@@ -100,7 +96,7 @@ export function Conversation({
               </span>
               <h2>What do you need to know?</h2>
               <p>
-                Upload a meeting transcript to read and search its original words. Supports Teams
+                Upload a meeting transcript, then ask about decisions, owners and what changed. Supports Teams
                 DOCX and VTT exports, plus TXT files.
               </p>
             </div>
@@ -116,7 +112,7 @@ export function Conversation({
                   <strong>{message.role === 'user' ? 'You' : 'Meeting Intelligence'}</strong>
                   {message.role === 'assistant' && (
                     <span className="answer-label">
-                      {message.failed ? 'Request failed' : 'Service status'}
+                      {message.failed ? "Couldn't answer" : message.answer?.status === 'insufficient_evidence' ? "Couldn't confirm" : 'Meeting answer'}
                     </span>
                   )}
                 </div>
@@ -126,10 +122,15 @@ export function Conversation({
                   ) : message.failed ? (
                     <div className="request-error" role="alert">
                       <p>{message.text}</p>
+                      {message.reference && (
+                        <p className="request-reference" title={`Full reference: ${message.reference}`}>
+                          Reference {message.reference.slice(0, 8)}
+                        </p>
+                      )}
                       <button
                         className="text-button"
-                        disabled={pending}
-                        onClick={() => onAsk(message.retryQuestion ?? '')}
+                        disabled={pending || !ready}
+                        onClick={() => onRetryQuestion(message)}
                       >
                         Retry question
                       </button>
@@ -157,7 +158,18 @@ export function Conversation({
                           </p>
                         ))}
                       </div>
-                      {!message.answer?.limited && (
+                      {message.answer?.omitted ? (
+                        <p className="answer-note" role="note">
+                          <Icon name="warning" size={13} />
+                          <span>
+                            {message.answer.omitted} other {message.answer.omitted === 1 ? 'point' : 'points'}{' '}
+                            couldn&apos;t be verified against the transcript, so{' '}
+                            {message.answer.omitted === 1 ? "it isn't" : "they aren't"} shown. Ask again or
+                            narrow the question to check.
+                          </span>
+                        </p>
+                      ) : null}
+                      {message.answer?.claims.some((claim) => claim.citations.length > 0) && (
                         <div className="answer-footnote">
                           <Icon name="check" size={13} />
                           <span>Select a citation to verify it against the transcript.</span>
@@ -172,7 +184,7 @@ export function Conversation({
           {pending && (
             <div className="answer-loading" role="status">
               <span className="loading-dot" />
-              Preparing question…
+              Searching meeting evidence…
             </div>
           )}
           <span className="visually-hidden" role="status">
@@ -184,34 +196,18 @@ export function Conversation({
         </div>
       </div>
       <div className="composer-area">
-        {(saveStatus === 'saving' || saveStatus === 'error') && (
-          <div
-            className={`save-status ${saveStatus}`}
-            role={saveStatus === 'error' ? 'alert' : 'status'}
-          >
-            {saveStatus === 'saving' ? (
-              'Saving your question…'
-            ) : (
-              <>
-                <span>Latest question was not saved. {saveError}</span>
-                <button className="text-button" onClick={onRetrySave}>
-                  Retry saving
-                </button>
-              </>
-            )}
-          </div>
-        )}
         {!selected.length && (
           <p className="selection-warning">
             <Icon name="warning" size={14} />
             Select at least one meeting to ask a question.
           </p>
         )}
+        {selected.length > 0 && !ready && <p className="selection-warning" role="status">Wait for all selected transcripts to finish indexing. Failed transcripts can be retried above.</p>}
         <form
           className="composer"
           onSubmit={(event) => {
             event.preventDefault()
-            onAsk(draft)
+            if (ready && !pending) onAsk(draft)
           }}
         >
           <label className="visually-hidden" htmlFor="question-input">
@@ -220,7 +216,7 @@ export function Conversation({
           <textarea
             id="question-input"
             rows={2}
-            maxLength={10000}
+            maxLength={2000}
             placeholder={
               selected.length
                 ? 'Ask about the selected meetings…'
@@ -231,7 +227,7 @@ export function Conversation({
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault()
-                onAsk(draft)
+                if (ready && !pending) onAsk(draft)
               }
             }}
           />
@@ -255,14 +251,14 @@ export function Conversation({
               type="submit"
               className="send-button"
               aria-label="Send question"
-              disabled={!draft.trim() || pending || !selected.length}
+              disabled={!draft.trim() || pending || !ready}
             >
               <Icon name="arrow" size={19} />
             </button>
           </div>
         </form>
         <p className="composer-note">
-          Transcripts support reading and search. AI answers are not connected yet.
+          Answers use selected indexed transcripts. Open citations to verify the source.
         </p>
       </div>
     </main>

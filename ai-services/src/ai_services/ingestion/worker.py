@@ -6,6 +6,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from threading import Event
 from time import perf_counter
+from uuid import uuid4
 
 from langsmith import tracing_context
 from werkzeug.exceptions import BadRequest
@@ -17,7 +18,9 @@ from ai_services.guardrails.privacy import PrivacyError, build_masker
 from ai_services.ingestion.embeddings import EmbeddingError
 from ai_services.ingestion.indexing import MeetingUnavailableError, TranscriptIndexer
 from ai_services.ingestion.preparation import PreparationError
+from ai_services.observability.context import bound_log_fields
 from ai_services.observability.diagnostics import log_failure
+from ai_services.observability.qa_tracing import annotate, observation
 from ai_services.storage.ingestion_jobs import IngestionJobs
 from ai_services.storage.milvus import MilvusUnavailableError
 from ai_services.storage.transcript_chunks import ChunkStorageError
@@ -79,18 +82,37 @@ def failure_details(error: Exception) -> dict:
 class IngestionWorker:
     """Reuse one graph, tokenizer, masker and provider adapter across sequential durable jobs."""
 
-    def __init__(self, store, config, milvus, *, indexer=None, masker=None):
-        """Initialize local dependencies only; constructing Flask never creates this worker."""
+    def __init__(self, store, config, milvus, *, indexer=None, masker=None, telemetry=None):
+        """Initialize local dependencies and optional process telemetry without starting work."""
+        self.telemetry = telemetry
         self.jobs = IngestionJobs(store)
         self.indexer = indexer if indexer is not None else TranscriptIndexer(config, milvus)
         self.masker = masker if masker is not None else build_masker(config)
         self.graph = compile_ingestion_graph()
 
     def process_next(self) -> dict | None:
-        """Claim and execute one pending meeting while the caller holds the exclusive worker lock."""
+        """Trace one claimed attempt; idle polling creates no observations or network requests."""
         job = self.jobs.claim()
         if job is None:
             return None
+        fields = {
+            "tenant_id": job.tenantid,
+            "session_id": job.sessionid,
+            "meeting_id": job.meeting_id,
+            "job_attempt_id": str(uuid4()),
+        }
+        with (
+            observation(
+                "ingestion.meeting",
+                connection=self.telemetry,
+                metadata={**fields, "ingestion_status": "indexing"},
+            ),
+            bound_log_fields(**fields),
+        ):
+            return self._process_job(job)
+
+    def _process_job(self, job) -> dict:
+        """Run and durably finish one attempt, exporting only safe counts and terminal outcomes."""
         context = IngestionContext(job, self.jobs, self.indexer, self.masker)
         started = perf_counter()
         logger.info(
@@ -101,7 +123,7 @@ class IngestionWorker:
         )
         try:
             # Graph state contains IDs/counts only, and implicit external tracing is disabled.
-            with tracing_context(enabled=False):
+            with tracing_context(enabled=False, parent=False):
                 result = self.graph.invoke(
                     {
                         "tenantid": job.tenantid,
@@ -110,10 +132,18 @@ class IngestionWorker:
                         "verified": False,
                     },
                     context=context,
+                    config={"callbacks": []},
                 )
             if not result.get("verified"):
                 raise RuntimeError("Ingestion graph did not verify its writes")
-            ready = self.jobs.finish(job)
+            context.stage = "persist"
+            with observation("ingestion.persist"):
+                ready = self.jobs.finish(job)
+            annotate(
+                ingestion_status="ready" if ready else "cancelled",
+                chunk_count=result["chunk_count"],
+                verified=True,
+            )
             logger.info(
                 "Ingestion job: %s meeting_id=%s chunks=%s duration_ms=%.2f",
                 "READY" if ready else "CANCELLED",
@@ -127,9 +157,13 @@ class IngestionWorker:
                 "chunkCount": result["chunk_count"],
             }
         except MeetingUnavailableError:
+            annotate(ingestion_status="cancelled")
             logger.info("Ingestion job: CANCELLED meeting_id=%s", job.meeting_id)
             return {"meetingId": job.meeting_id, "status": "cancelled"}
         except Exception as error:  # noqa: BLE001 - terminal job failures must be durable and never log source text.
+            annotate(
+                failed=True, failed_stage=context.stage, error_code=failure_details(error)["code"]
+            )
             log_failure(
                 logger,
                 "ingestion.job_failed",
@@ -140,7 +174,9 @@ class IngestionWorker:
                 duration_ms=f"{(perf_counter() - started) * 1000:.2f}",
                 public_error_code=failure_details(error)["code"],
             )
-            failed = self.jobs.finish(job, error=failure_details(error))
+            with observation("ingestion.persist"):
+                failed = self.jobs.finish(job, error=failure_details(error))
+            annotate(ingestion_status="failed" if failed else "cancelled")
             return {"meetingId": job.meeting_id, "status": "failed" if failed else "cancelled"}
         finally:
             context.turns.clear()

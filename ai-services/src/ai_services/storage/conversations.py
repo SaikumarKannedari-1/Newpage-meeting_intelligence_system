@@ -400,6 +400,15 @@ class ConversationStore:
 
     def get(self, conversation_id: str) -> dict | None:
         """Return real question/answer rows in chronological order without fabricating replies."""
+        from werkzeug.exceptions import HTTPException
+
+        from ai_services.retrieval.scope import MeetingScope
+        from ai_services.storage.qa_exchanges import (
+            assert_scope,
+            decode_exchange,
+            exchange_messages,
+        )
+
         with self._connection() as connection:
             record = self._session_record(connection, conversation_id)
             if record is None:
@@ -409,6 +418,24 @@ class ConversationStore:
                 "SELECT * FROM conversation WHERE tenantid=? AND sessionid=? AND is_active_data=TRUE ORDER BY created_date,id",
                 (self.tenant_id, conversation_id),
             ):
+                value = decode_exchange(row)
+                if value is not None:
+                    try:
+                        assert_scope(
+                            connection,
+                            self,
+                            MeetingScope(conversation_id, tuple(value["meetingIds"])),
+                        )
+                    except HTTPException:
+                        value = {
+                            **value,
+                            "state": "failed",
+                            "error": {
+                                "message": "A meeting used by this question is no longer available for answers."
+                            },
+                        }
+                    messages.extend(exchange_messages(row, value))
+                    continue
                 if row["input"] is not None:
                     messages.append(
                         {

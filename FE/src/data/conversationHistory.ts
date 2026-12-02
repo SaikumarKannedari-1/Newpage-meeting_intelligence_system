@@ -48,10 +48,23 @@ export async function readHistory(): Promise<HistoryEntry[]> {
       resolve(
         (request.result as HistoryEntry[])
           .map(removeLegacyExamples)
+          .map(recoverInterruptedQuestion)
           .filter((entry): entry is HistoryEntry => entry !== null),
       )
     request.onerror = () => reject(request.error)
   })
+}
+
+/** Keep an interrupted request's original ID available for a safe replay after a refresh. */
+function recoverInterruptedQuestion(entry: HistoryEntry | null): HistoryEntry | null {
+  if (!entry) return entry
+  const messages = [...entry.messages]
+  for (const message of entry.messages) {
+    if (message.role === 'user' && message.requestId && !entry.messages.some((item) => item.role === 'assistant' && item.requestId === message.requestId)) {
+      messages.push({ id: message.requestId + '-error', requestId: message.requestId, role: 'assistant', failed: true, retryQuestion: message.text, meetingIds: message.meetingIds, text: 'This question was interrupted. Retry to recover its saved answer.' })
+    }
+  }
+  return messages.length === entry.messages.length ? entry : { ...entry, messages }
 }
 
 /** Persist a full thread atomically, with enough space for transcripts beyond localStorage limits. */

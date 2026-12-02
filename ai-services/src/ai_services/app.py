@@ -18,10 +18,12 @@ from ai_services.ingestion.commands import register_indexing_commands
 from ai_services.ingestion.preflight import IngestionNotReady, build_ingestion_preflight
 from ai_services.observability.context import request_id
 from ai_services.observability.diagnostics import log_failure
+from ai_services.observability.langfuse import init_langfuse
 from ai_services.observability.logging import configure_logging
 from ai_services.storage.meeting_records import LOCAL_TENANT_ID
 from ai_services.storage.milvus import init_milvus, log_milvus_startup_status
 from ai_services.storage.sqlite import init_sqlite
+from ai_services.workflows.qa_service import QAService
 
 
 def create_app(config: dict | None = None) -> Flask:
@@ -45,6 +47,14 @@ def create_app(config: dict | None = None) -> Flask:
         MAX_FORM_PARTS=32,
         LOG_LEVEL=os.environ.get("LOG_LEVEL") or "INFO",
         LOG_COLORS=os.environ.get("LOG_COLORS", "true").lower() in {"true", "1", "yes"},
+        LANGFUSE_ENABLED=os.environ.get("LANGFUSE_ENABLED", "false"),
+        LANGFUSE_PUBLIC_KEY=os.environ.get("LANGFUSE_PUBLIC_KEY", ""),
+        LANGFUSE_SECRET_KEY=os.environ.get("LANGFUSE_SECRET_KEY", ""),
+        LANGFUSE_BASE_URL=os.environ.get("LANGFUSE_BASE_URL", ""),
+        LANGFUSE_TRACING_ENVIRONMENT=os.environ.get("LANGFUSE_TRACING_ENVIRONMENT")
+        or "development",
+        LANGFUSE_TIMEOUT=os.environ.get("LANGFUSE_TIMEOUT") or 3,
+        LANGFUSE_SHUTDOWN_TIMEOUT=os.environ.get("LANGFUSE_SHUTDOWN_TIMEOUT") or 2,
         MILVUS_URI=os.environ.get("MILVUS_URI", ""),
         MILVUS_TOKEN=os.environ.get("MILVUS_TOKEN", ""),
         MILVUS_DB_NAME=os.environ.get("MILVUS_DB_NAME") or "default",
@@ -56,6 +66,18 @@ def create_app(config: dict | None = None) -> Flask:
         in {"true", "1", "yes"},
         WORKSPACE_TENANT_ID=LOCAL_TENANT_ID,
         OPENAI_API_KEY=os.environ.get("OPENAI_API_KEY", ""),
+        OPENAI_CHAT_MODEL=os.environ.get("OPENAI_CHAT_MODEL", ""),
+        **{
+            name: os.environ.get(name) or default
+            for name, default in (
+                ("OPENAI_CHAT_TIMEOUT", 30),
+                ("QA_MAX_MODEL_CALLS", 6),
+                ("QA_MAX_TOOL_CALLS", 6),
+                ("QA_TIMEOUT_SECONDS", 120),
+                ("QA_MAX_CONTEXT_TOKENS", 24000),
+                ("QA_MAX_OUTPUT_TOKENS", 1500),
+            )
+        },
         OPENAI_EMBEDDING_MODEL=os.environ.get("OPENAI_EMBEDDING_MODEL") or "text-embedding-3-small",
     )
     if config:
@@ -67,6 +89,13 @@ def create_app(config: dict | None = None) -> Flask:
     ) or build_ingestion_preflight(app.config, app.extensions["milvus"])
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     init_sqlite(app)
+    init_langfuse(app)
+    app.extensions["qa_service"] = QAService(
+        app.extensions["conversation_store"],
+        app.extensions["milvus"],
+        app.config,
+        telemetry=app.extensions["langfuse"],
+    )
     register_indexing_commands(app)
     app.register_blueprint(blueprint)
 

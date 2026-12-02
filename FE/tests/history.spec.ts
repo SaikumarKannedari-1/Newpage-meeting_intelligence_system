@@ -55,7 +55,7 @@ test('history restores drafts, uploaded turn IDs, and the API conversation after
   expect(response.url()).toContain('/api/conversations/' + first.id + '/messages')
   expect(
     (await (await page.request.get('/api/conversations/' + first.id)).json()).messages,
-  ).toHaveLength(2)
+  ).toHaveLength(4)
 })
 
 test('legacy generated examples are removed while owned uploads survive', async ({ page }) => {

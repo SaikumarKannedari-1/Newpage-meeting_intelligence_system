@@ -13,6 +13,7 @@ from ai_services.ingestion.chunking import PreparedChunk, prepare_chunks
 from ai_services.ingestion.indexing import TranscriptIndexer
 from ai_services.ingestion.preparation import load_meeting_turns
 from ai_services.observability.diagnostics import operation
+from ai_services.observability.qa_tracing import annotate, observation
 from ai_services.storage.ingestion_jobs import IngestionJob, IngestionJobs
 
 logger = logging.getLogger(__name__)
@@ -48,15 +49,26 @@ class IngestionContext:
 
 
 def instrument_node(name: str, callback):
-    """Log each graph stage and preserve its typed callable signature for runtime injection."""
+    """Log and trace each stage without exporting graph state, arguments or results."""
 
     @wraps(callback)
     def run(state: IngestionState, runtime: Runtime[IngestionContext]) -> dict:
         """Execute a timed node while recording the last stage for durable job failure diagnostics."""
         context = runtime.context
         context.stage = name
-        with operation(logger, "ingestion.stage", stage=name, meeting_id=context.job.meeting_id):
-            return callback(state, runtime)
+        with (
+            observation("ingestion." + name),
+            operation(logger, "ingestion.stage", stage=name, meeting_id=context.job.meeting_id),
+        ):
+            result = callback(state, runtime)
+            annotate(
+                **{
+                    key: result[key]
+                    for key in ("turn_count", "chunk_count", "verified")
+                    if key in result
+                }
+            )
+            return result
 
     return run
 
@@ -92,6 +104,13 @@ def compile_ingestion_graph():
             len(context.chunks),
             sum(chunk.meta_data["token_count"] for chunk in context.chunks),
             max((chunk.meta_data["token_count"] for chunk in context.chunks), default=0),
+        )
+        annotate(
+            chunk_count=len(context.chunks),
+            token_total=sum(chunk.meta_data["token_count"] for chunk in context.chunks),
+            max_chunk_tokens=max(
+                (chunk.meta_data["token_count"] for chunk in context.chunks), default=0
+            ),
         )
         context.turns = []
         context.filename = ""

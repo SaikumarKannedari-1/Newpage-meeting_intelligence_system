@@ -168,6 +168,37 @@ def log_failure(logger, event: str, error: BaseException, **safe_context) -> Dia
     return detail
 
 
+def rejected(logger, event: str, reason: str, error: Exception, **safe_context) -> Exception:
+    """Log a stable reason code for a refused answer or evidence, tag the error, and return it.
+
+    The ``reason`` attribute lets the final request-failure log name the cause without
+    re-deriving it. Callers must pass only IDs, field names, types and counts in
+    ``safe_context``; never transcript, question, quote or answer text.
+    """
+    error.reason = reason
+    context = "".join(f" {key}={value}" for key, value in safe_context.items())
+    logger.warning("%s reason=%s error_type=%s%s", event, reason, type(error).__name__, context)
+    return error
+
+
+def field_errors(error) -> str:
+    """Summarize validation errors as ``location:type`` pairs without echoing any input values.
+
+    Pydantic's ``input`` and ``msg`` can contain model output, and the location of an unexpected
+    field is a model-chosen name, so that name is replaced and other locations are restricted to
+    a safe character set and length.
+    """
+    items = set()
+    for item in error.errors():
+        location = tuple(item["loc"])
+        if item["type"] == "extra_forbidden":
+            location = (*location[:-1], "<unexpected-field>")
+        items.add(
+            re.sub(r"[^\w.:\-\[\]<>]", "?", f"{'.'.join(map(str, location))}:{item['type']}")[:80]
+        )
+    return ",".join(sorted(items)[:8]) or "-"
+
+
 @contextmanager
 def operation(logger, name: str, **safe_context):
     """Time a pipeline boundary while recording only explicitly supplied non-content metadata."""

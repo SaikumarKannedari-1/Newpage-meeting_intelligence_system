@@ -43,7 +43,7 @@ export function TranscriptFiles({
     const frame = requestAnimationFrame(() =>
       document
         .getElementById('transcript-toggle')
-        ?.scrollIntoView({ block: 'start', behavior: 'instant' }),
+        ?.closest('.conversation-scroll')?.scrollTo({ top: 0, behavior: 'instant' }),
     )
     return () => cancelAnimationFrame(frame)
   }, [threadId, count])

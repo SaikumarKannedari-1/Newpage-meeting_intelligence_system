@@ -1,8 +1,14 @@
 Meeting Intelligence — operational handoff
 
-Start Flask from ai-services:
+Start Flask and the ingestion worker from ai-services:
   source .venv/bin/activate
-  PYTHONPATH=src python -m flask --app ai_services.app:create_app run --host 127.0.0.1 --port 5000
+  python scripts/run_backend.py
+
+Step 7 is connected: questions use the scoped tool-calling agent, exact source
+quotes, claim review, persisted SQLite exchanges and live citation retrieval.
+Set OPENAI_CHAT_MODEL in ai-services/.env before asking questions (it was blank
+when checked). The detailed API/configuration/file list and verification notes are
+in ai-services/docs/step-7-handoff.md. The README rationale remains yours to write.
 
 Start Vite from FE in another terminal:
   npm install
@@ -41,9 +47,9 @@ Transcript workflow:
     filename search, selection for questions, and opening full transcript evidence.
     Long transcripts render in batches. All transcript text is rendered literally.
   - Poppins is hosted locally, with a sans-serif fallback.
-  - No LLM or AI indexing is connected. Questions can be saved, but the assistant
-    shows an explicit service-capability notice rather than generating an answer.
-    No unrelated claims or sources are substituted.
+  - Checked files must finish indexing before a question can be sent. Answers use
+    the Flask agent API and contain exact-turn citations. Missing details remain
+    explicitly uncertain; provider failures show a retryable request error.
 
 History:
   - Conversations, drafts, attachments, stable turn IDs, selections, and known API
@@ -61,9 +67,9 @@ History:
 Code and API connection:
   - src/components/UploadDialog.tsx: multiple file previews, metadata, validation.
   - src/data/transcript.ts: TXT parser and Teams preview client.
-  - src/data/conversationsApi.ts: multipart persistence and message saves.
+  - src/data/conversationsApi.ts: multipart persistence, scoped Q&A and stable retry IDs.
   - src/data/meetingStore.ts: cache for owned uploads, exact revision/turn resolution,
-    and honest AI-unavailable status. Contains no seed data or demo answers.
+    with an authoritative API availability check. Contains no seed data or demo answers.
   - src/data/dates.ts: reusable date/citation formatting.
   - src/data/conversationHistory.ts: IndexedDB history and legacy-example cleanup.
   - src/App.tsx and components: responsive empty workspace, files, history, evidence.
@@ -89,7 +95,7 @@ Code and API connection:
     before charging attachment limits. Identical retries return the existing
     meeting/current status; changed content or metadata returns 409.
     Original files missing from legacy records are not fabricated.
-    The ingestion worker is still an upcoming step; pending is not yet processing.
+    The supervised ingestion worker processes pending meetings automatically.
   - src/data/uploadDrafts.ts stores selected File objects, previews, metadata, and
     uploadRequestIds per chat before sending HTTP. Refresh/reopening recovers an
     unconfirmed upload with the same IDs. New chats send their UUID as sessionid
@@ -97,8 +103,8 @@ Code and API connection:
   - Vite forwards /api to http://127.0.0.1:5000. API_PROXY_TARGET can override it in
     FE/.env or FE/.env.local. Restart Vite after changes. Provider keys stay outside
     the browser. Restart Flask after backend changes.
-  - Existing citation UI still resolves meeting + revision + turn IDs; no generated
-    citations are currently produced because inference is not connected.
+  - Citation UI resolves meeting + revision + turn IDs and verifies availability
+    through the scoped file route before opening the exact original passage.
 
 Verification includes:
   - Actual TXT, DOCX, VTT, and VDT multipart preview/upload and stable turn IDs.
@@ -134,7 +140,7 @@ Step 6 automatic ingestion:
   Flask and one ingestion worker. Stop older separate processes first. Ctrl+C
   stops both supervised processes; React remains npm run dev from FE/.
 - Each attachment shows backend pending/indexing/ready/failed status; ready means
-  transcript indexed. AI Q&A and retrieval are still separate work.
+  transcript indexed. Step 7 adds Q&A for selected ready transcripts.
 - GET /api/conversations/:session/files/status is polled while jobs are active.
   POST /api/conversations/:session/files/:meeting/retry requeues a failed source
   without uploading it again. Service outages remain distinct from job failures.

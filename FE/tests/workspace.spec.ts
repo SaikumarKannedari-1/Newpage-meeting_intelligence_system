@@ -29,7 +29,7 @@ test('Poppins, message alignment, and layout work at laptop and mobile widths', 
 }, testInfo) => {
   await uploadText(page)
   await ask(page, 'What did the team discuss?')
-  await expect(page.locator('.messages .citation')).toHaveCount(0)
+  await expect(page.locator('.messages .citation')).toHaveCount(1)
   expect(
     await page.locator('body').evaluate((element) => getComputedStyle(element).fontFamily),
   ).toContain('Poppins')
@@ -55,9 +55,9 @@ test('scope and empty search work without fabricating AI answers', async ({ page
   await page.getByRole('checkbox', { name: 'Include Design review in question' }).check()
   await ask(page, 'Who will share the notes?')
   await expect(page.locator('.message.assistant').last()).toContainText(
-    'AI answers are not connected yet',
+    'Bob will share the notes',
   )
-  await expect(page.locator('.messages .citation')).toHaveCount(0)
+  await expect(page.locator('.messages .citation')).toHaveCount(1)
 })
 
 test('uploaded text stays literal and duplicate timestamps have distinct IDs', async ({ page }) => {
@@ -71,7 +71,7 @@ test('uploaded text stays literal and duplicate timestamps have distinct IDs', a
     '<script>alert("plain text")</script>',
   )
   expect(new Set(created.files[0].turns.map((turn: { id: string }) => turn.id)).size).toBe(2)
-  await expect(page.locator('.evidence-content')).toContainText('Q&A not connected')
+  await expect(page.locator('.evidence-content')).toContainText('Original transcript')
 })
 
 test('switching browser identity clears uploaded evidence, questions, and draft', async ({
@@ -125,9 +125,10 @@ test('new conversations clear attachments and the composer supports multiline te
   await composer.press('r')
   await expect(composer).toHaveValue('Who owns\nr')
   await composer.fill('Who will share the notes?')
+  await expect(page.getByRole('button', { name: 'Send question' })).toBeEnabled()
   await composer.press('Enter')
   await expect(page.locator('.message.assistant').last()).toContainText(
-    'AI answers are not connected yet',
+    'Bob will share the notes',
   )
   await openHistory(page)
   await page.getByRole('button', { name: 'New conversation', exact: true }).click()

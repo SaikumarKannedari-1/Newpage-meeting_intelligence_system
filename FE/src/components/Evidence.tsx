@@ -51,7 +51,10 @@ export function Evidence({
     if (!source?.turnId || loading || error || navigation === 0) return
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById(`turn-${source.turnId}`)
-      target?.scrollIntoView({ block: 'center', behavior: 'instant' })
+      if (target && scroll.current) {
+        const container = scroll.current
+        container.scrollTop += target.getBoundingClientRect().top - container.getBoundingClientRect().top - container.clientHeight / 2 + target.clientHeight / 2
+      }
       target?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frame)
@@ -149,7 +152,7 @@ export function Evidence({
           )}
           <div className="evidence-footer">
             <Icon name="check" size={13} />
-            <span>{ingestionLabel(source.meeting.ingestionStatus)} · Q&A not connected</span>
+            <span>{ingestionLabel(source.meeting.ingestionStatus)}</span>
           </div>
         </>
       ) : (

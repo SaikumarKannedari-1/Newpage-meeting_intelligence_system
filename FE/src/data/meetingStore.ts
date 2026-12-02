@@ -1,4 +1,6 @@
-import type { Answer, Citation, EvidenceSource, Identity, Meeting } from './types'
+import type { Citation, EvidenceSource, Identity, Meeting } from './types'
+import { isAttachmentStatus } from './ingestionApi'
+import type { ExtractedFile } from './conversationsApi'
 
 const meetings = new Map<string, Meeting>()
 
@@ -10,22 +12,8 @@ export const meetingStore = {
       .filter((meeting) => meeting.owner === identity)
       .forEach((meeting) => meetings.set(meeting.id, meeting))
   },
-  /** Explain the current service capability without inventing an answer or citing unrelated text. */
-  async ask(identity: Identity, ids: string[]): Promise<Answer> {
-    if (!ids.length || ids.some((id) => meetings.get(id)?.owner !== identity))
-      throw new Error('Select an available transcript before asking a question.')
-    return {
-      limited: true,
-      claims: [
-        {
-          text: 'AI answers are not connected yet. Your question can be saved, and the attached transcripts are available for reading and search.',
-          citations: [],
-        },
-      ],
-    }
-  },
   /** Resolve the exact meeting revision and turn without using timestamps as identifiers. */
-  async openEvidence(identity: Identity, citation: Citation): Promise<EvidenceSource> {
+  async openEvidence(identity: Identity, citation: Citation, conversationId?: string): Promise<EvidenceSource> {
     const meeting = meetings.get(citation.meetingId)
     if (
       !meeting ||
@@ -36,6 +24,18 @@ export const meetingStore = {
       throw new Error(
         'The service could not retrieve this meeting or cited revision. This source is unavailable.',
       )
-    return { meeting, turnId: citation.turnId }
+    if (!conversationId) throw new Error('The conversation for this source is unavailable.')
+    const query = new URLSearchParams({ revisionId: citation.revisionId, turnId: citation.turnId })
+    let response: Response
+    try {
+      response = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}/files/${encodeURIComponent(citation.meetingId)}?${query}`, { signal: AbortSignal.timeout(15000) })
+    } catch {
+      throw new Error('The service could not retrieve this meeting. Check the connection and retry.')
+    }
+    const data = await response.json().catch(() => null)
+    const file = data as ExtractedFile
+    if (!response.ok || !isAttachmentStatus(data) || file?.id !== meeting.id || file?.conversationId !== conversationId || file?.revisionId !== citation.revisionId || !Array.isArray(file?.turns) || !file.turns.some((turn) => turn.id === citation.turnId))
+      throw new Error('The cited meeting, revision or turn is no longer available.')
+    return { meeting: { ...meeting, turns: file.turns, ingestionStatus: file.ingestionStatus, ingestionUpdatedAt: file.ingestionUpdatedAt, ingestionError: file.ingestionError, searchStatus: file.searchStatus }, turnId: citation.turnId }
   },
 }

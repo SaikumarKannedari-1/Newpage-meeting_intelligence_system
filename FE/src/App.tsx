@@ -13,8 +13,8 @@ import { Modal } from './components/Modal'
 import { UploadDialog } from './components/UploadDialog'
 import { meetingStore } from './data/meetingStore'
 import {
+  ApiError,
   createConversationSession,
-  type SaveStatus,
   type TranscriptUpload,
 } from './data/conversationsApi'
 import type { Citation, EvidenceSource, Identity, Meeting, Message } from './data/types'
@@ -68,8 +68,6 @@ function App() {
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [evidenceOpen, setEvidenceOpen] = useState(false)
   const [uploadOpen, setUploadOpen] = useState(false)
-  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
-  const [saveError, setSaveError] = useState('')
   const [history, setHistory] = useState<HistoryEntry[]>([initialThread])
   const [activeThreadId, setActiveThreadId] = useState(initialThread.id)
   const [historyReady, setHistoryReady] = useState(false)
@@ -79,8 +77,7 @@ function App() {
   const writtenHistory = useRef(new Map<string, HistoryEntry>())
   const apiSession = useRef(createConversationSession(null, initialThread.id))
   const apiSessions = useRef(new Map([[initialThread.id, apiSession.current]]))
-  const saveVersion = useRef(0)
-  const latestQuestionToSave = useRef('')
+  const answerAbort = useRef<AbortController | null>(null)
   const answerVersion = useRef(0)
   const sourceVersion = useRef(0)
   const isMobile = useSyncExternalStore(subscribeToViewport, isMobileViewport)
@@ -107,7 +104,7 @@ function App() {
     meetingStore.restoreMeetings(entry.identity, allowed)
     answerVersion.current++
     sourceVersion.current++
-    saveVersion.current++
+    answerAbort.current?.abort()
     activeThread.current = entry.id
     // Keep this small view preference synchronous while large history records save asynchronously.
     try {
@@ -122,9 +119,6 @@ function App() {
     setMessages(entry.messages)
     setDraft(entry.draft)
     setPending(false)
-    setSaveStatus('idle')
-    setSaveError('')
-    latestQuestionToSave.current = ''
     let session = apiSessions.current.get(entry.id)
     if (!session) {
       session = createConversationSession(entry.backendId ?? null, entry.backendId ?? entry.id)
@@ -227,27 +221,6 @@ function App() {
     return () => window.clearTimeout(timer)
   }, [history, historyReady, historyRetry])
 
-  /** Save user text independently from answer availability and expose persistence status. */
-  async function saveQuestion(text: string) {
-    const session = apiSession.current
-    const threadId = activeThread.current
-    const attempt = ++saveVersion.current
-    latestQuestionToSave.current = text
-    setSaveStatus('saving')
-    setSaveError('')
-    try {
-      const backendId = await session.saveMessage(text)
-      setHistory((current) =>
-        current.map((entry) => (entry.id === threadId ? { ...entry, backendId } : entry)),
-      )
-      if (session === apiSession.current && attempt === saveVersion.current) setSaveStatus('saved')
-    } catch (error) {
-      if (session !== apiSession.current || attempt !== saveVersion.current) return
-      setSaveStatus('error')
-      setSaveError(error instanceof Error ? error.message : 'The question could not be saved.')
-    }
-  }
-
   /** Invalidate in-flight work and clear every derived surface when changing simulated identity. */
   function changeIdentity(next: Identity) {
     const previous = [...history]
@@ -265,23 +238,32 @@ function App() {
     scope: string[],
     replace = false,
     clearDraft = true,
+    retryId?: string,
   ) {
     const text = question.trim()
-    if (!text || !scope.length) return
+    if (!text || text.length > 2000 || !scope.length || scope.some((id) => !meetings.some((meeting) => meeting.id === id && meeting.ingestionStatus === 'ready' && meeting.owner === identity))) return
     const request = ++answerVersion.current
+    const threadId = activeThread.current
+    const session = apiSession.current
+    const requestId = retryId ?? crypto.randomUUID()
+    answerAbort.current?.abort()
+    const controller = new AbortController()
+    answerAbort.current = controller
     setPending(true)
     if (clearDraft) setDraft('')
     const userMessage: Message = {
-      id: crypto.randomUUID(),
+      id: requestId,
+      requestId,
       role: 'user',
       text,
       meetingIds: [...scope],
     }
-    setMessages((current) => (replace ? [userMessage] : [...current, userMessage]))
-    if (clearDraft) void saveQuestion(text)
+    setMessages((current) => (replace ? [userMessage] : retryId ? current.filter((message) => !(message.role === 'assistant' && message.requestId === retryId)) : [...current, userMessage]))
     try {
-      const answer = await meetingStore.ask(identity, scope)
+      const result = await session.ask(text, scope, requestId, controller.signal)
+      setHistory((current) => current.map((entry) => entry.id === threadId ? { ...entry, backendId: result.conversationId } : entry))
       if (request !== answerVersion.current) return
+      const answer = result.answer
       if (
         answer.claims.some((claim) =>
           claim.citations.some(
@@ -299,18 +281,20 @@ function App() {
         throw new Error('The answer contained an unavailable source. Try the question again.')
       setMessages((current) => [
         ...current,
-        { id: crypto.randomUUID(), role: 'assistant', answer, meetingIds: [...scope] },
+        { id: result.id, requestId, role: 'assistant', answer, meetingIds: [...scope] },
       ])
     } catch (error) {
       if (request !== answerVersion.current) return
       setMessages((current) => [
         ...current,
         {
-          id: crypto.randomUUID(),
+          id: requestId + '-error',
+          requestId,
           role: 'assistant',
           failed: true,
           retryQuestion: text,
           text: error instanceof Error ? error.message : 'The request failed. Try again.',
+          reference: error instanceof ApiError ? error.reference : undefined,
           meetingIds: [...scope],
         },
       ])
@@ -326,6 +310,7 @@ function App() {
       : [...selectedIds, id]
     const latestQuestion = [...messages].reverse().find((message) => message.role === 'user')?.text
     answerVersion.current++
+    answerAbort.current?.abort()
     setSelectedIds(next)
     setMessages([])
     setPending(false)
@@ -343,7 +328,7 @@ function App() {
     setNavigation((value) => value + 1)
     if (isMobile) setEvidenceOpen(true)
     try {
-      const result = await meetingStore.openEvidence(identity, citation)
+      const result = await meetingStore.openEvidence(identity, citation, backendId)
       if (request === sourceVersion.current) setSource(result)
     } catch (error) {
       if (request === sourceVersion.current)
@@ -528,9 +513,7 @@ function App() {
           onAsk={(question) => {
             if (!pending) void performQuestion(question, selectedIds)
           }}
-          saveStatus={saveStatus}
-          saveError={saveError}
-          onRetrySave={() => void saveQuestion(latestQuestionToSave.current)}
+          onRetryQuestion={(message) => { if (!pending) void performQuestion(message.retryQuestion ?? '', message.meetingIds, false, false, message.requestId) }}
           onCitation={(citation) => void openCitation(citation)}
         />
         {!isMobile && (

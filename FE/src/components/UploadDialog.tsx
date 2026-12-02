@@ -288,9 +288,9 @@ export function UploadDialog({
         <div className="upload-disclaimer">
           <Icon name="file" size={16} />
           <p>
-            Original files are saved to this conversation. Meeting date is optional. AI search and
-            answers for uploaded transcripts are not enabled yet. Indexing starts after attaching;
-            each file card shows its progress.
+            Original files are saved to this conversation. Meeting date is optional. Each transcript
+            is indexed after you attach it; once its card shows Ready, you can ask questions about it
+            and get answers with citations.
           </p>
         </div>
         <div className="modal-actions">

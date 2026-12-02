@@ -2,7 +2,7 @@
 
 from uuid import UUID, uuid4
 
-from flask import Blueprint, abort, current_app, jsonify, request, url_for
+from flask import Blueprint, abort, current_app, g, jsonify, request, url_for
 from pydantic import BaseModel, ValidationError
 from werkzeug.exceptions import BadRequest
 
@@ -131,8 +131,34 @@ def delete_conversation(conversation_id: UUID):
 
 @blueprint.post("/<uuid:conversation_id>/messages")
 def add_message(conversation_id: UUID):
-    """Store one user message without generating or queuing an assistant response."""
+    """Save legacy user text or answer an explicitly scoped meeting question through the agent."""
     body = validated_body(CreateMessage)
+    if body.meetingIds is not None:
+        from ai_services.api.qa_errors import public_qa_error
+
+        try:
+            answer, replayed = current_app.extensions["qa_service"].ask(
+                str(conversation_id), body.requestId, body.content, body.meetingIds
+            )
+            return jsonify(
+                id=body.requestId + "-answer",
+                userMessageId=body.requestId,
+                requestId=body.requestId,
+                conversationId=str(conversation_id),
+                role="assistant",
+                answer=answer,
+                meetingIds=body.meetingIds,
+                replayed=replayed,
+            ), 200 if replayed else 201
+        except Exception as error:  # noqa: BLE001 - This API boundary must sanitize unknown provider payloads.
+            public, status = public_qa_error(error)
+            current_app.logger.error(
+                "qa.route_failed exchange_id=%s error_type=%s error_code=%s",
+                body.requestId,
+                type(error).__name__,
+                public["code"],
+            )
+            return jsonify(error={**public, "request_id": g.get("request_id", "-")}), status
     message = store().add_message(str(conversation_id), body.content)
     if message is None:
         abort(404, description="Conversation not found.")
@@ -178,6 +204,11 @@ def get_file(conversation_id: UUID, file_id: UUID):
     file = store().get_file(str(conversation_id), str(file_id))
     if file is None:
         abort(404, description="Transcript file not found in this conversation.")
+    if request.args.get("revisionId") not in (None, file["revisionId"]) or (
+        request.args.get("turnId") is not None
+        and not any(turn["id"] == request.args["turnId"] for turn in file["turns"])
+    ):
+        abort(404, description="The cited transcript revision or turn is unavailable.")
     return jsonify(file)
 
 
