@@ -10,7 +10,7 @@ interface Preview extends TranscriptUpload {
   turns: Turn[]
 }
 
-/** Preview a bounded TXT batch and upload actual files only after the user confirms their metadata. */
+/** Preview supported transcript formats and save actual files only after confirming metadata. */
 export function UploadDialog({
   onClose,
   onImport,
@@ -61,7 +61,7 @@ export function UploadDialog({
           batch.push({
             id: crypto.randomUUID(),
             file,
-            title: file.name.replace(/\.txt$/i, '').replace(/[_-]+/g, ' '),
+            title: file.name.replace(/\.(txt|docx|vtt|vdt)$/i, '').replace(/[_-]+/g, ' '),
             date: '',
             turns: await previewTranscript(file),
           })
@@ -118,8 +118,8 @@ export function UploadDialog({
       className="upload-modal"
     >
       <p className="muted">
-        Attach up to 10 TXT files, with a maximum of 15 MB total per conversation. Preview the
-        extracted turns before uploading.
+        Attach up to 10 TXT, DOCX, or VTT files, with a maximum of 15 MB total per conversation.
+        Preview the extracted turns before uploading.
       </p>
       <form
         onSubmit={(event) => {
@@ -140,7 +140,7 @@ export function UploadDialog({
           }}
         >
           <Icon name="upload" size={24} />
-          <strong>Drop .txt transcripts here</strong>
+          <strong>Drop TXT, DOCX, or VTT transcripts here</strong>
           <span>
             {existingCount + previews.length} / 10 files ·{' '}
             {((existingBytes + selectedBytes) / (1024 * 1024)).toFixed(2)} / 15 MB
@@ -157,7 +157,7 @@ export function UploadDialog({
             ref={input}
             type="file"
             multiple
-            accept=".txt,text/plain"
+            accept=".txt,.docx,.vtt,.vdt,text/plain,text/vtt,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             aria-label="Transcript file"
             className="visually-hidden"
             tabIndex={-1}
@@ -165,9 +165,12 @@ export function UploadDialog({
           />
         </div>
         <div className="format-example">
-          <span>UTF-8 text, one speaker turn per line</span>
+          <span>Teams DOCX / VTT exports or UTF-8 TXT</span>
           <code>[09:12] Priya: We agreed to launch on Friday.</code>
-          <p>Use MM:SS or HH:MM:SS, followed by a speaker label and text.</p>
+          <p>
+            TXT: use MM:SS or HH:MM:SS, followed by a speaker label and text. Teams exports are
+            parsed automatically. A .vdt file is accepted only if it contains WebVTT captions.
+          </p>
         </div>
         {error && (
           <p role="alert" className="error-message">

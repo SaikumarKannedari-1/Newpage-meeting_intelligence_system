@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { formatMeetingDate } from '../data/seed'
+import { formatMeetingDate } from '../data/dates'
 import type { Meeting } from '../data/types'
 import { Icon } from './Icon'
 
@@ -23,7 +23,7 @@ export function TranscriptFiles({
 }: Props) {
   const [expanded, setExpanded] = useState(false)
   const [search, setSearch] = useState('')
-  const count = meetings.filter((meeting) => !meeting.synthetic).length
+  const count = meetings.length
   const previous = useRef({ threadId, count })
   useEffect(() => {
     const uploaded = previous.current.threadId === threadId && count > previous.current.count
@@ -107,10 +107,7 @@ export function TranscriptFiles({
                   <span className="attachment-copy">
                     <strong>{meeting.title}</strong>
                     <span>{meeting.source}</span>
-                    <small>
-                      {meeting.turns.length} turns ·{' '}
-                      {meeting.synthetic ? 'Sample meeting' : 'Preview only'}
-                    </small>
+                    <small>{meeting.turns.length} turns · Preview only</small>
                   </span>
                 </button>
               </article>

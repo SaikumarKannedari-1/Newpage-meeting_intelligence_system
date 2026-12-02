@@ -11,13 +11,12 @@ import {
 } from './data/conversationHistory'
 import { Modal } from './components/Modal'
 import { UploadDialog } from './components/UploadDialog'
-import { initialAnswer, meetingAdapter } from './data/demoAdapter'
+import { meetingStore } from './data/meetingStore'
 import {
   createConversationSession,
   type SaveStatus,
   type TranscriptUpload,
 } from './data/conversationsApi'
-import { exampleQuestion, seedMeetings } from './data/seed'
 import type { Citation, EvidenceSource, Identity, Meeting, Message } from './data/types'
 import './App.css'
 
@@ -32,29 +31,9 @@ function isMobileViewport() {
   return mobileQuery.matches
 }
 
-const initialIds = seedMeetings.map((meeting) => meeting.id)
-const initialMessages: Message[] = [
-  { id: 'example-question', role: 'user', text: exampleQuestion, meetingIds: initialIds },
-  { id: 'example-answer', role: 'assistant', answer: initialAnswer, meetingIds: initialIds },
-]
-
-const exampleEntry: HistoryEntry = {
-  id: 'sample-ananya',
-  identity: 'ananya',
-  title: 'Pilot launch changes',
-  createdAt: '2026-02-25T14:30:00Z',
-  updatedAt: '2026-02-25T14:30:00Z',
-  messages: initialMessages,
-  draft: '',
-  selectedIds: initialIds,
-  meetings: seedMeetings,
-  evidence: { meetingId: 'pilot-wednesday', turnId: 'wed-cancel' },
-}
-
-/** Start an independent thread with only sample meetings accessible to its simulated identity. */
+/** Start an empty independent thread for the active browser identity. */
 function emptyThread(identity: Identity): HistoryEntry {
   const timestamp = new Date().toISOString()
-  const meetings = accessibleMeetings(identity, seedMeetings)
   return {
     id: crypto.randomUUID(),
     identity,
@@ -63,25 +42,23 @@ function emptyThread(identity: Identity): HistoryEntry {
     updatedAt: timestamp,
     messages: [],
     draft: '',
-    meetings,
-    selectedIds: meetings.map((meeting) => meeting.id),
+    meetings: [],
+    selectedIds: [],
   }
 }
 
 /** Coordinate question scope, permission simulation, uploads, and ID-based evidence resolution. */
 function App() {
+  const [initialThread] = useState(() => emptyThread('ananya'))
   const [identity, setIdentity] = useState<Identity>('ananya')
-  const [meetings, setMeetings] = useState(() => meetingAdapter.listMeetings('ananya'))
-  const [selectedIds, setSelectedIds] = useState(initialIds)
-  const [messages, setMessages] = useState(initialMessages)
+  const [meetings, setMeetings] = useState<Meeting[]>([])
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [messages, setMessages] = useState<Message[]>([])
   const [draft, setDraft] = useState('')
   const [pending, setPending] = useState(false)
   const [search, setSearch] = useState('')
-  const [openId, setOpenId] = useState<string | null>('pilot-wednesday')
-  const [source, setSource] = useState<EvidenceSource | null>({
-    meeting: seedMeetings[0],
-    turnId: 'wed-cancel',
-  })
+  const [openId, setOpenId] = useState<string | null>(null)
+  const [source, setSource] = useState<EvidenceSource | null>(null)
   const [sourceLoading, setSourceLoading] = useState(false)
   const [sourceError, setSourceError] = useState('')
   const [lastCitation, setLastCitation] = useState<Citation | null>(null)
@@ -91,15 +68,15 @@ function App() {
   const [uploadOpen, setUploadOpen] = useState(false)
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle')
   const [saveError, setSaveError] = useState('')
-  const [history, setHistory] = useState<HistoryEntry[]>([exampleEntry])
-  const [activeThreadId, setActiveThreadId] = useState(exampleEntry.id)
+  const [history, setHistory] = useState<HistoryEntry[]>([initialThread])
+  const [activeThreadId, setActiveThreadId] = useState(initialThread.id)
   const [historyReady, setHistoryReady] = useState(false)
   const [historyError, setHistoryError] = useState('')
   const [historyRetry, setHistoryRetry] = useState(0)
-  const activeThread = useRef(exampleEntry.id)
+  const activeThread = useRef(initialThread.id)
   const writtenHistory = useRef(new Map<string, HistoryEntry>())
   const apiSession = useRef(createConversationSession())
-  const apiSessions = useRef(new Map([[exampleEntry.id, apiSession.current]]))
+  const apiSessions = useRef(new Map([[initialThread.id, apiSession.current]]))
   const saveVersion = useRef(0)
   const latestQuestionToSave = useRef('')
   const answerVersion = useRef(0)
@@ -109,7 +86,7 @@ function App() {
   /** Restore a complete owned thread and discard stale work from the previously visible conversation. */
   const openThread = useCallback((entry: HistoryEntry) => {
     const allowed = accessibleMeetings(entry.identity, entry.meetings)
-    meetingAdapter.restoreMeetings(entry.identity, allowed)
+    meetingStore.restoreMeetings(entry.identity, allowed)
     answerVersion.current++
     sourceVersion.current++
     saveVersion.current++
@@ -151,9 +128,6 @@ function App() {
     readHistory()
       .then((saved) => {
         if (cancelled) return
-        setHistory(
-          saved.some((entry) => entry.id === exampleEntry.id) ? saved : [exampleEntry, ...saved],
-        )
         let remembered: string | null = null
         try {
           remembered = localStorage.getItem('meeting-intelligence-active-ananya')
@@ -165,6 +139,7 @@ function App() {
           [...saved]
             .filter((entry) => entry.identity === 'ananya')
             .sort((first, second) => second.updatedAt.localeCompare(first.updatedAt))[0]
+        setHistory(previous ? saved : [...saved, initialThread])
         if (previous) openThread(previous)
         setHistoryReady(true)
       })
@@ -178,19 +153,14 @@ function App() {
     return () => {
       cancelled = true
     }
-  }, [openThread])
+  }, [openThread, initialThread])
 
   useEffect(() => {
     if (!historyReady) return
     setHistory((current) => {
       const previous = current.find((entry) => entry.id === activeThreadId)
       const firstQuestion = messages.find((message) => message.role === 'user')?.text
-      const title =
-        messages[0]?.id === 'example-question'
-          ? 'Pilot launch changes'
-          : firstQuestion?.slice(0, 80) ||
-            meetings.find((meeting) => !meeting.synthetic)?.title ||
-            'New conversation'
+      const title = firstQuestion?.slice(0, 80) || meetings[0]?.title || 'New conversation'
       const snapshot: HistoryEntry = {
         ...previous,
         id: activeThreadId,
@@ -210,24 +180,36 @@ function App() {
 
   useEffect(() => {
     if (!historyReady) return
-    // Batch rapid draft edits instead of cloning large transcript attachments on every keystroke.
-    const timer = window.setTimeout(() => {
-      const changed = history.filter((entry) => writtenHistory.current.get(entry.id) !== entry)
-      if (!changed.length) return
-      changed.forEach((entry) => writtenHistory.current.set(entry.id, entry))
-      Promise.all(changed.map(writeHistory))
-        .then(() => setHistoryError(''))
-        .catch(() => {
-          changed.forEach((entry) => writtenHistory.current.delete(entry.id))
-          setHistoryError(
-            'History could not be saved on this device. Your current chat is still open.',
-          )
-        })
-    }, 200)
+    // Save structural changes promptly; batch draft edits to avoid copying transcripts per keystroke.
+    const structuralChange = history.some((entry) => {
+      const previous = writtenHistory.current.get(entry.id)
+      return (
+        !previous ||
+        previous.meetings !== entry.meetings ||
+        previous.messages !== entry.messages ||
+        previous.backendId !== entry.backendId
+      )
+    })
+    const timer = window.setTimeout(
+      () => {
+        const changed = history.filter((entry) => writtenHistory.current.get(entry.id) !== entry)
+        if (!changed.length) return
+        changed.forEach((entry) => writtenHistory.current.set(entry.id, entry))
+        Promise.all(changed.map(writeHistory))
+          .then(() => setHistoryError(''))
+          .catch(() => {
+            changed.forEach((entry) => writtenHistory.current.delete(entry.id))
+            setHistoryError(
+              'History could not be saved on this device. Your current chat is still open.',
+            )
+          })
+      },
+      structuralChange ? 0 : 200,
+    )
     return () => window.clearTimeout(timer)
   }, [history, historyReady, historyRetry])
 
-  /** Save user text independently from the demo answer and expose a real persistence status. */
+  /** Save user text independently from answer availability and expose persistence status. */
   async function saveQuestion(text: string) {
     const session = apiSession.current
     const threadId = activeThread.current
@@ -280,7 +262,7 @@ function App() {
     setMessages((current) => (replace ? [userMessage] : [...current, userMessage]))
     if (clearDraft) void saveQuestion(text)
     try {
-      const answer = await meetingAdapter.ask(identity, scope, text)
+      const answer = await meetingStore.ask(identity, scope)
       if (request !== answerVersion.current) return
       if (
         answer.claims.some((claim) =>
@@ -343,7 +325,7 @@ function App() {
     setNavigation((value) => value + 1)
     if (isMobile) setEvidenceOpen(true)
     try {
-      const result = await meetingAdapter.openEvidence(identity, citation)
+      const result = await meetingStore.openEvidence(identity, citation)
       if (request === sourceVersion.current) setSource(result)
     } catch (error) {
       if (request === sourceVersion.current)
@@ -378,7 +360,6 @@ function App() {
       title: file.title,
       date: file.date,
       source: file.filename,
-      synthetic: false,
       searchStatus: 'preview',
       turns: file.turns,
       owner: identity,
@@ -390,7 +371,7 @@ function App() {
       ),
     )
     if (activeThread.current !== threadId) return
-    meetingAdapter.restoreMeetings(identity, imported)
+    meetingStore.restoreMeetings(identity, imported)
     sourceVersion.current++
     setMeetings((current) => [...current, ...imported])
     setSelectedIds((current) => [...current, ...imported.map((meeting) => meeting.id)])
@@ -415,9 +396,7 @@ function App() {
     entries: history.filter(
       (entry) =>
         entry.identity === identity &&
-        (entry.id === activeThreadId ||
-          entry.messages.length > 0 ||
-          entry.meetings.some((meeting) => !meeting.synthetic)),
+        (entry.id === activeThreadId || entry.messages.length > 0 || entry.meetings.length > 0),
     ),
     activeId: activeThreadId,
     search,
@@ -553,7 +532,7 @@ function App() {
         <UploadDialog
           onClose={() => setUploadOpen(false)}
           onImport={importTranscript}
-          existingCount={meetings.filter((meeting) => !meeting.synthetic).length}
+          existingCount={meetings.length}
           existingBytes={meetings.reduce((sum, meeting) => sum + (meeting.sizeBytes ?? 0), 0)}
         />
       )}

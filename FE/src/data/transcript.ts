@@ -37,16 +37,19 @@ export function parseTranscript(content: string, revisionId: string): Turn[] {
     turns.push({ id: `${revisionId}-line-${index + 1}`, timestamp, speaker, text })
   }
   if (!turns.length)
-    throw new Error('This file is empty. Add a turn such as [09:12] Priya: Let’s review the pilot.')
+    throw new Error(
+      'This file is empty. Add a turn such as [09:12] Priya: Let’s review the agenda.',
+    )
   return turns
 }
 
-/** Read only small plain-text transcript files, with useful validation before parsing. */
+/** Validate TXT locally and request a non-persisting server preview for Teams document formats. */
 export async function previewTranscript(file: File): Promise<Turn[]> {
-  if (!/\.txt$/i.test(file.name))
-    throw new Error('Choose a .txt file. Export your transcript as plain text and try again.')
+  if (!/\.(txt|docx|vtt|vdt)$/i.test(file.name))
+    throw new Error('Choose a .txt, .docx, or .vtt transcript (.vdt must contain WebVTT captions).')
   if (file.size > MAX_TRANSCRIPT_BYTES)
     throw new Error('A conversation can contain at most 15 MB of transcript files.')
+  if (!/\.txt$/i.test(file.name)) return previewTeamsTranscript(file)
   let text: string
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
@@ -58,4 +61,39 @@ export async function previewTranscript(file: File): Promise<Turn[]> {
       throw new Error('Binary/control characters are not allowed. Use UTF-8 plain text.')
   }
   return parseTranscript(text, crypto.randomUUID())
+}
+
+/** Extract a Teams file for review without creating a conversation or saving an attachment. */
+async function previewTeamsTranscript(file: File): Promise<Turn[]> {
+  const body = new FormData()
+  body.append('files', file)
+  let response: Response
+  try {
+    response = await fetch('/api/conversations/files/preview', {
+      method: 'POST',
+      body,
+      signal: AbortSignal.timeout(60000),
+    })
+  } catch {
+    throw new Error('Transcript preview is unavailable. Check that Flask is running and try again.')
+  }
+  const result = await response.json().catch(() => null)
+  if (!response.ok)
+    throw new Error(
+      typeof result?.error?.message === 'string'
+        ? result.error.message
+        : 'This transcript could not be extracted. Download it again from Teams.',
+    )
+  const turns = result?.files?.[0]?.turns
+  if (
+    !Array.isArray(turns) ||
+    !turns.length ||
+    !turns.every(
+      (turn) =>
+        turn &&
+        ['id', 'timestamp', 'speaker', 'text'].every((key) => typeof turn[key] === 'string'),
+    )
+  )
+    throw new Error('The preview service returned an invalid transcript response.')
+  return turns
 }

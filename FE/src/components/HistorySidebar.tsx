@@ -110,7 +110,6 @@ export function HistorySidebar({
                       {entry.messages.filter((message) => message.role === 'user').length === 1
                         ? 'question'
                         : 'questions'}
-                      {entry.messages[0]?.id === 'example-question' ? ' · Sample' : ''}
                     </small>
                   </span>
                 </button>

@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef } from 'react'
-import { supportedQuestions } from '../data/seed'
 import type { Citation, Meeting, Message } from '../data/types'
 import type { SaveStatus } from '../data/conversationsApi'
 import { CitationButton } from './CitationButton'
@@ -89,17 +88,13 @@ export function Conversation({
               </span>
               <h2>What do you need to know?</h2>
               <p>
-                Attach a transcript or explore the sample meetings. Follow each answer back to its
-                original words.
+                Upload a meeting transcript to read and search its original words. Supports Teams
+                DOCX and VTT exports, plus TXT files.
               </p>
             </div>
           )}
-          {messages.length > 0 && (
-            <p className="conversation-label">
-              {messages[0]?.id === 'example-question' ? 'Sample conversation' : 'Conversation'}
-            </p>
-          )}
-          <div className="messages" aria-busy={pending} aria-label="Conversation">
+          {messages.length > 0 && <p className="conversation-label">Conversation</p>}
+          <div className="messages" role="region" aria-busy={pending} aria-label="Conversation">
             {messages.map((message) => (
               <article className={`message ${message.role}`} key={message.id}>
                 <div className="message-identity">
@@ -109,7 +104,7 @@ export function Conversation({
                   <strong>{message.role === 'user' ? 'You' : 'Meeting Intelligence'}</strong>
                   {message.role === 'assistant' && (
                     <span className="answer-label">
-                      {message.failed ? 'Request failed' : 'Sample answer'}
+                      {message.failed ? 'Request failed' : 'Service status'}
                     </span>
                   )}
                 </div>
@@ -153,9 +148,7 @@ export function Conversation({
                       {!message.answer?.limited && (
                         <div className="answer-footnote">
                           <Icon name="check" size={13} />
-                          <span>
-                            Sources from the selected demo meetings. Select a citation to verify.
-                          </span>
+                          <span>Select a citation to verify it against the transcript.</span>
                         </div>
                       )}
                     </>
@@ -167,19 +160,8 @@ export function Conversation({
           {pending && (
             <div className="answer-loading" role="status">
               <span className="loading-dot" />
-              Reviewing selected meetings…
+              Preparing question…
             </div>
-          )}
-          {!pending && (
-            <section className="follow-ups" aria-label="Supported demo questions">
-              <p>{messages.length ? 'Continue exploring' : 'Try a supported question'}</p>
-              {supportedQuestions.map((text, index) => (
-                <button key={text} disabled={!selected.length} onClick={() => onAsk(text)}>
-                  {index === 0 ? 'What changed about the pilot launch?' : text}
-                  <Icon name="chevron" size={14} />
-                </button>
-              ))}
-            </section>
           )}
           <span className="visually-hidden" role="status">
             {lastMessage?.role === 'assistant'
@@ -247,7 +229,7 @@ export function Conversation({
                 type="button"
                 className="composer-attach"
                 aria-label="Upload transcript"
-                title="Upload a .txt transcript"
+                title="Upload a TXT, DOCX, or VTT transcript"
                 onClick={onUpload}
               >
                 <Icon name="plus" size={22} />
@@ -268,7 +250,7 @@ export function Conversation({
           </div>
         </form>
         <p className="composer-note">
-          Sample Q&A. Uploaded transcripts support reading and search.
+          Transcripts support reading and search. AI answers are not connected yet.
         </p>
       </div>
     </main>

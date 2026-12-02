@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { formatMeetingDate } from '../data/seed'
+import { formatMeetingDate } from '../data/dates'
 import type { EvidenceSource, Meeting } from '../data/types'
 import { Icon } from './Icon'
 import { MeetingScope } from './MeetingScope'
@@ -86,9 +86,7 @@ export function Evidence({
             <div className="evidence-meeting-label">
               <Icon name="file" size={14} />
               <span>{formatMeetingDate(source.meeting.date)}</span>
-              <span className={source.meeting.synthetic ? 'synthetic-tag' : 'preview-tag'}>
-                {source.meeting.synthetic ? 'Sample meeting' : 'Preview only'}
-              </span>
+              <span className="preview-tag">Preview only</span>
             </div>
             <h3>{source.meeting.title}</h3>
             <p>{source.meeting.source}</p>
@@ -150,18 +148,16 @@ export function Evidence({
           )}
           <div className="evidence-footer">
             <Icon name="check" size={13} />
-            <span>
-              {source.meeting.synthetic
-                ? 'Sample transcript'
-                : 'Text extracted · AI search not connected'}
-            </span>
+            <span>Text extracted · AI search not connected</span>
           </div>
         </>
       ) : (
         <div className="empty-state">
           <Icon name="evidence" size={27} />
-          <h3>The source, one click away</h3>
-          <p>Select a citation to inspect its exact words, or open a meeting from the library.</p>
+          <h3>Your transcript appears here</h3>
+          <p>
+            Upload a transcript using the + button, then open its file card in the conversation.
+          </p>
         </div>
       )}
     </section>

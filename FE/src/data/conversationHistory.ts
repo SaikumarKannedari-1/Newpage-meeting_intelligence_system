@@ -16,7 +16,7 @@ export interface HistoryEntry {
 
 let database: Promise<IDBDatabase> | undefined
 
-/** Open the browser's durable history store without sending local transcripts to a server. */
+/** Open the browser's durable history store for conversations and transcript previews. */
 function openHistory(): Promise<IDBDatabase> {
   if (!database)
     database = new Promise((resolve, reject) => {
@@ -44,7 +44,12 @@ export async function readHistory(): Promise<HistoryEntry[]> {
       .transaction('conversations', 'readonly')
       .objectStore('conversations')
       .getAll()
-    request.onsuccess = () => resolve(request.result)
+    request.onsuccess = () =>
+      resolve(
+        (request.result as HistoryEntry[])
+          .map(removeLegacyExamples)
+          .filter((entry): entry is HistoryEntry => entry !== null),
+      )
     request.onerror = () => reject(request.error)
   })
 }
@@ -64,9 +69,26 @@ export async function writeHistory(entry: HistoryEntry): Promise<void> {
 
 /** Restrict restored transcript attachments to the active simulated identity's access. */
 export function accessibleMeetings(identity: Identity, meetings: Meeting[]): Meeting[] {
-  return meetings.filter((meeting) =>
-    meeting.synthetic
-      ? identity === 'ananya' || meeting.id === 'pilot-monday'
-      : meeting.owner === identity,
+  return meetings.filter((meeting) => meeting.owner === identity)
+}
+
+/** Migrate old browser records by removing generated examples while retaining uploaded files and drafts. */
+function removeLegacyExamples(entry: HistoryEntry): HistoryEntry | null {
+  const meetings = entry.meetings.filter(
+    (meeting) => !(meeting as Meeting & { synthetic?: boolean }).synthetic,
   )
+  if (meetings.length === entry.meetings.length) return entry
+  const ids = new Set(meetings.map((meeting) => meeting.id))
+  const messages = entry.messages.filter(
+    (message) => message.role === 'user' && message.meetingIds.every((id) => ids.has(id)),
+  )
+  if (!meetings.length && !messages.length && !entry.draft) return null
+  return {
+    ...entry,
+    meetings,
+    messages,
+    title: messages[0]?.text?.slice(0, 80) || meetings[0]?.title || 'New conversation',
+    selectedIds: entry.selectedIds.filter((id) => ids.has(id)),
+    evidence: entry.evidence && ids.has(entry.evidence.meetingId) ? entry.evidence : undefined,
+  }
 }

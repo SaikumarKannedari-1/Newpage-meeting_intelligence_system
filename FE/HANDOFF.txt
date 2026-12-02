@@ -1,142 +1,95 @@
-Meeting Intelligence — implementation handoff
+Meeting Intelligence — operational handoff
 
-Start Flask in one terminal, from ai-services:
+Start Flask from ai-services:
   source .venv/bin/activate
   PYTHONPATH=src python -m flask --app ai_services.app:create_app run --host 127.0.0.1 --port 5000
 
-Run the frontend in another terminal, from FE:
+Start Vite from FE in another terminal:
   npm install
   npm run dev
+
+Checks from FE:
   npm run build
   npm run lint
   npm test
 
-Browser tests use installed Google Chrome through Playwright's "chrome" channel.
-They start isolated Vite and Flask test servers on ports 4173 and 5051, using a
-temporary SQLite database. Keep those ports free and install backend dependencies
-in ai-services/.venv before running npm test.
-For a machine without Chrome, install it or configure playwright.config.ts to use
-Playwright Chromium. Node 22.13+ is recommended for the existing lint dependency
-engines. The implementation was built, linted, and browser-tested on Node 18.19.1.
+Browser tests use installed Google Chrome with Playwright's chrome channel.
+They start isolated Vite and Flask servers on ports 4173 and 5051 and use a
+temporary SQLite database. Backend dependencies must be installed in
+ai-services/.venv. Keep those ports free.
 
-Changed / added files:
-  src/App.tsx                       Workspace state and stale-request protection
-  src/App.css, src/index.css         Responsive layout, typography, focus, contrast
-  src/components/HistorySidebar.tsx Conversation history, date groups, and title search
-  src/components/TranscriptFiles.tsx Inline file cards, search, preview, and question scope
-  src/components/Conversation.tsx   Claims, composer, guided questions, retry
-  src/components/MeetingScope.tsx  Included meetings beneath the Evidence heading
-  src/components/CitationButton.tsx ID-based source references
-  src/components/Evidence.tsx       Exact turn focus, context, long transcripts
-  src/components/Modal.tsx          Native accessible dialogs and focus restoration
-  src/components/UploadDialog.tsx   File preview, title/date, validation, confirmation
-  src/components/Icon.tsx           Small local SVG icon set
-  src/data/types.ts                UI / data contract types
-  src/data/seed.ts                 Clearly synthetic Monday/Wednesday meetings
-  src/data/transcript.ts           Plain-text transcript parsing and file validation
-  src/data/demoAdapter.ts          Replaceable local data access
-  src/data/conversationsApi.ts     Live Flask conversations, messages, and multipart TXT uploads
-  src/data/conversationHistory.ts  Browser IndexedDB storage for complete conversations
-  vite.config.ts, .env.example     Same-origin /api proxy to Flask on port 5000
-  tests/conversations-api.spec.ts  Real frontend-to-Flask persistence and retry tests
-  tests/history.spec.ts            History, drafts, attachments, refresh, and server ID restoration
-  tests/uploads.spec.ts            Multi-file extraction, append, limits, and failed-upload recovery
-  tests/workspace.spec.ts           Browser acceptance and accessibility checks
-  playwright.config.ts             Laptop/mobile Chrome test projects
-  package.json, package-lock.json  Poppins font, browser/accessibility test tools and test script
-  index.html                       Product title, description, theme color
-  .gitignore                       Ignore test reports and results
-  HANDOFF.txt                      These operational notes
+Transcript workflow:
+  - First launch is empty. Sample meetings, sample questions, and canned answers
+    have been removed, including seed.ts and demoAdapter.ts.
+  - Use the + button in the composer to choose files or drag them into the upload
+    dialog. Supports TXT, Teams DOCX, and WebVTT (.vtt) exports. A .vdt filename is
+    accepted only when its contents are valid WebVTT captions.
+  - Each conversation allows 10 files and 15 MiB total across all upload batches.
+    Both the UI and backend enforce limits. DOCX extraction also bounds expanded
+    archive/XML sizes; see ai-services/README.md.
+  - TXT needs one timestamped, speaker-labelled turn per nonempty line. DOCX
+    accepts Teams speaker/time paragraphs followed by spoken paragraphs. VTT
+    uses cue times and voice tags; missing speaker labels say Unknown speaker.
+  - TXT preview is local. DOCX/VTT/VDT preview calls the non-persisting Flask
+    endpoint, so Flask must be running. Preview does not create a conversation.
+  - Enter a meeting title/date for each file and confirm. Actual files are sent
+    as multipart form data and extracted text/turns are stored by Flask in SQLite.
+    Invalid batches save no partial attachments. Failed requests retain previews.
+  - Uploaded file cards appear inside the conversation. They support title/date/
+    filename search, selection for questions, and opening full transcript evidence.
+    Long transcripts render in batches. All transcript text is rendered literally.
+  - Poppins is hosted locally, with a sans-serif fallback.
+  - No LLM or AI indexing is connected. Questions can be saved, but the assistant
+    shows an explicit service-capability notice rather than generating an answer.
+    No unrelated claims or sources are substituted.
 
-The README and submission rationale are left for you to write.
+History:
+  - Conversations, drafts, attachments, stable turn IDs, selections, and known API
+    IDs are cached in browser IndexedDB. localStorage stores active-thread preference.
+    Structural changes save promptly; rapid draft edits use a short debounce.
+  - New conversation starts with no files. Restored threads resume their API ID.
+    Browser history does not automatically import arbitrary server-side threads.
+  - Legacy sample attachments and their derived answers are filtered out when
+    old browser history loads, while owned uploads and drafts are retained.
+  - Clearing site data removes browser history. History is not synced across devices.
+  - View as remains a UI simulation of two browser identities. Both now start empty;
+    uploads/history are scoped to their owner in the UI. This is not authorization.
+    The current Flask API is single-user; production access checks belong there.
 
-Demo behavior:
-  - Opens with the supplied pilot-change question and a populated answer.
-  - Monday and Wednesday are synthetic; the three declared questions are answered
-    deterministically from their selected scope. No AI provider is called.
-  - Unsupported questions show the supported questions instead of unrelated claims.
-  - The left sidebar contains conversation history and title search, grouped by
-    date. New conversation starts a separate thread. No transcript files appear
-    in this sidebar. On mobile it opens as a conversation-history drawer.
-  - The composer has a labelled + upload button. After preview and confirmation,
-    transcript cards appear inside the chat. Cards support transcript search,
-    selection for questions, and opening the original transcript in Evidence.
-    The file currently open and the checked question scope remain independent.
-  - Changing scope replaces the old answer with a new answer to the latest
-    question, retaining the unsent draft. Scope also appears beneath Evidence.
-    User messages align right; assistant responses align left. Typography uses
-    locally hosted Poppins with a sans-serif fallback, 16px reading/composer text,
-    and larger controls.
-  - A citation resolves meetingId + revisionId + turnId, never a timestamp lookup.
-    Two Wednesday speakers deliberately share 14:09 to exercise that requirement.
-  - Missing follow-up deadlines are separate from the unconfirmed launch date.
-  - Conversation history, messages, drafts, selected meetings, transcript text,
-    stable turn IDs, and known server conversation IDs persist in this browser's
-    IndexedDB, with a small per-identity active-thread preference in localStorage.
-    Reload opens the last selected Ananya conversation. Switching
-    a history entry restores its own attachments, scope, draft, and evidence.
-    Browser storage failures produce a visible recovery notice. Clearing site data
-    removes the browser history. History is not synced between devices.
-  - Uploads accept up to 10 UTF-8 TXT files and 15 MiB total per conversation,
-    cumulative across batches. Title/date and parsed turns can be previewed before
-    confirmation. Actual files are then sent to Flask as multipart form data;
-    extracted text and stable server turn IDs are saved in SQLite. Invalid batches
-    save no partial files, and failures keep the preview available for retry.
-    Uploaded transcripts remain Preview only for AI search; no LLM is called.
-    Submitted user questions are separately persisted in Flask. Existing server
-    history that was not recorded in this browser is not imported into the UI.
-  - View as is a UI simulation: Ananya sees both seeds; Ravi sees Monday only.
-    Identity changes clear the previous view and in-flight work, then restore that
-    identity's own most recent local conversation. Uploads and histories belong
-    to the simulated identity that created them. This is not backend authorisation.
+Code and API connection:
+  - src/components/UploadDialog.tsx: multiple file previews, metadata, validation.
+  - src/data/transcript.ts: TXT parser and Teams preview client.
+  - src/data/conversationsApi.ts: multipart persistence and message saves.
+  - src/data/meetingStore.ts: cache for owned uploads, exact revision/turn resolution,
+    and honest AI-unavailable status. Contains no seed data or demo answers.
+  - src/data/dates.ts: reusable date/citation formatting.
+  - src/data/conversationHistory.ts: IndexedDB history and legacy-example cleanup.
+  - src/App.tsx and components: responsive empty workspace, files, history, evidence.
+  - ai-services/src/ai_services/ingestion/formats.py: bounded DOCX/WebVTT extraction.
+  - ai-services/src/ai_services/ingestion/transcripts.py: authoritative file validation.
+  - ai-services/src/ai_services/api/routes.py: all routes, including:
+      POST /api/conversations/files/preview
+      POST /api/conversations                 (JSON or multipart with files)
+      POST /api/conversations/{id}/files
+      GET  /api/conversations/{id}/files
+      GET  /api/conversations/{id}/files/{file_id}
+  - ai-services storage uses conversation_files linked to legacy conversations.
+    The standalone singular conversation table remains outside route integration.
+  - Vite forwards /api to http://127.0.0.1:5000. API_PROXY_TARGET can override it in
+    FE/.env or FE/.env.local. Restart Vite after changes. Provider keys stay outside
+    the browser. Restart Flask after backend changes.
+  - Existing citation UI still resolves meeting + revision + turn IDs; no generated
+    citations are currently produced because inference is not connected.
 
-Backend connection:
-  ai-services now provides a Flask conversations API. src/data/conversationsApi.ts
-  creates a conversation on the first submitted question or confirmed upload,
-  then saves user messages and additional files to that conversation.
-  Restored history entries reuse their known server ID;
-  New conversation creates an independent API session. Selection-only reanswers
-  do not save duplicate user messages.
-  Vite forwards /api to http://127.0.0.1:5000. API_PROXY_TARGET can override this
-  server-side destination through FE/.env (or FE/.env.local). Restart Vite after
-  changing it. FE/.env.example is the tracked template; local .env files are ignored.
-  Save status is separate from demo answer status. An offline API leaves the demo
-  answer available and displays a not-saved notice with a manual retry.
-  Uploaded files are sent to Flask. Meeting scope, identity claims, and synthetic
-  answers are not sent. Existing example conversations are not automatically
-  written to storage.
-  The API remains single-user without authentication. The frontend does not list,
-  rename, or delete arbitrary historical server conversations. Browser history
-  restores only its locally cached thread and known API ID. The new standalone
-  conversation SQLite table is still not connected to routes.
+Verification includes:
+  - Actual TXT, DOCX, VTT, and VDT multipart preview/upload and stable turn IDs.
+  - Corrupt DOCX, invalid cue times, line-level TXT/VTT errors, limits, failed
+    requests, and retry recovery.
+  - Empty first launch; no seeded files or canned answers.
+  - Legacy browser sample cleanup while preserving actual uploaded attachments.
+  - API message persistence, thread separation, drafts, and refresh restoration.
+  - Identity clearing and scoped attachments.
+  - Laptop/mobile layout, message alignment, keyboard Escape/focus restoration,
+    multiline composer, long transcript pagination, and automated WCAG A/AA checks.
 
-  MeetingAdapter in src/data/demoAdapter.ts still handles synthetic meeting lists,
-  guided answers, and cited evidence. UploadDialog validates the local preview;
-  conversationsApi sends the real files, and Flask performs authoritative extraction.
-  The adapter can be replaced when live
-  meeting and Q&A contracts exist. Listing is currently synchronous over the
-  session store; HTTP listing should be hydrated asynchronously with loading and
-  error states.
-  Preserve the typed meeting/revision/turn identity in source responses and validate
-  citations against the requested scope. The UI discards requests that finish after
-  scope or identity changes. Implement authenticated access checks and retrieval
-  filtering in the backend; the View as simulation is NOT production authorisation.
-  Provider credentials, database access, indexing, and real inference belong outside
-  the browser. No provider keys are included in the frontend.
-
-Browser verification covers:
-  - Exact cancellation and ownership turns, repeated timestamps, context expansion.
-  - Monday-only answers without Wednesday source buttons.
-  - Ananya to Ravi clearing, including results from an in-flight request.
-  - Invalid transcript line, valid preview/import, literal HTML text, duplicate times.
-  - Empty transcript search, no selection, unsupported questions and both follow-ups.
-  - Conversation-history search, restored drafts, isolated attachments and refresh.
-  - API save failure and retry recovery.
-  - Actual multipart upload, multiple file previews, append to an existing thread,
-    stable server turn IDs, file count/size errors, and failed-upload retry.
-  - Mobile citation keyboard activation, Escape, focus return, saved draft and scroll.
-  - New conversation, Enter send, Shift+Enter multiline input.
-  - Laptop/mobile overflow and WCAG A/AA automated checks on the core surfaces.
-
-Browser tests also verify real Flask message persistence through the proxy, separate
-API conversation IDs, and save failure/retry. Production authorisation is not implemented.
+The submission README and engineering rationale remain yours to write.

@@ -1,14 +1,17 @@
 """Create the Flask API with local SQLite persistence and no AI client initialization."""
 
+import logging
 import os
 from pathlib import Path
+from time import perf_counter
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify, request
+from flask import Flask, g, jsonify, request
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import HTTPException
 
 from ai_services.api.routes import blueprint
+from ai_services.observability.logging import configure_logging
 from ai_services.storage.conversations import ConversationStore
 
 
@@ -23,18 +26,44 @@ def create_app(config: dict | None = None) -> Flask:
         MAX_CONTENT_LENGTH=16 * 1024 * 1024,
         MAX_FORM_MEMORY_SIZE=256 * 1024,
         MAX_FORM_PARTS=32,
+        LOG_LEVEL=os.environ.get("LOG_LEVEL") or "INFO",
+        LOG_COLORS=os.environ.get("LOG_COLORS", "true").lower() in {"true", "1", "yes"},
     )
     if config:
         app.config.update(config)
+    configure_logging(app, colors=app.config["LOG_COLORS"])
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     app.extensions["conversation_store"] = ConversationStore(app.config["DATABASE_URL"])
     app.register_blueprint(blueprint)
+    app.logger.info("Meeting Intelligence API initialized")
 
     @app.before_request
     def limit_json_body() -> None:
-        """Retain the existing JSON limit while allowing bounded multipart upload overhead."""
+        """Start request timing and retain the JSON limit alongside multipart upload limits."""
+        g.request_started_at = perf_counter()
         if request.is_json:
             request.max_content_length = 64 * 1024
+
+    @app.after_request
+    def log_request(response):
+        """Log method, route template, status, and elapsed time without user-supplied content."""
+        duration_ms = (perf_counter() - g.get("request_started_at", perf_counter())) * 1000
+        level = (
+            logging.ERROR
+            if response.status_code >= 500
+            else logging.WARNING
+            if response.status_code >= 400
+            else logging.INFO
+        )
+        app.logger.log(
+            level,
+            "%s %s status=%s duration_ms=%.2f",
+            request.method,
+            request.url_rule.rule if request.url_rule else "<unmatched>",
+            response.status_code,
+            duration_ms,
+        )
+        return response
 
     @app.errorhandler(HTTPException)
     def http_error(error: HTTPException):

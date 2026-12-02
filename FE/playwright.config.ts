@@ -28,7 +28,12 @@ export default defineConfig({
       command:
         '.venv/bin/python -m flask --app ai_services.app:create_app run --host 127.0.0.1 --port 5051',
       cwd: '../ai-services',
-      env: { PYTHONPATH: 'src', DATABASE_URL: `sqlite:///${testDatabase}` },
+      env: {
+        PYTHONPATH: 'src',
+        DATABASE_URL: `sqlite:///${testDatabase}`,
+        LOG_LEVEL: 'WARNING',
+        LOG_COLORS: 'false',
+      },
       url: 'http://127.0.0.1:5051/api/conversations',
       reuseExistingServer: false,
     },

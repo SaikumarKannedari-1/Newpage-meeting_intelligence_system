@@ -1,80 +1,48 @@
 import { expect, test } from '@playwright/test'
+import { ask, openHistory, uploadText } from './helpers'
 
-test('questions persist through the Vite proxy and new conversations get separate API IDs', async ({
-  page,
-}) => {
+test('questions persist and new conversations have independent files and IDs', async ({ page }) => {
   await page.goto('/')
-  const creation = page.waitForResponse(
-    (response) =>
-      response.request().method() === 'POST' && response.url().endsWith('/api/conversations'),
-  )
-  await page
-    .getByRole('textbox', { name: 'Ask about selected meetings' })
-    .fill('Who owns the revised plan?')
-  await page.getByRole('button', { name: 'Send question' }).click()
-  const first = await (await creation).json()
-  await expect(page.locator('.save-status')).toHaveCount(0)
-  const stored = await page.request.get(`/api/conversations/${first.id}`)
-  expect(stored.status()).toBe(200)
-  expect((await stored.json()).messages).toEqual([
-    expect.objectContaining({
-      role: 'user',
-      content: 'Who owns the revised plan?',
-      conversationId: first.id,
-    }),
+  const first = await uploadText(page)
+  expect((await ask(page, 'Who will share the notes?')).status()).toBe(201)
+  expect((await ask(page, 'What was reviewed?')).status()).toBe(201)
+  const saved = await (await page.request.get('/api/conversations/' + first.id)).json()
+  expect(saved.messages.map((message: { content: string }) => message.content)).toEqual([
+    'Who will share the notes?',
+    'What was reviewed?',
   ])
-  await expect(page.locator('.message.assistant').last()).toContainText('Priya owns')
-
-  await page.getByRole('button', { name: 'What was agreed on Monday?', exact: true }).click()
-  await expect(page.locator('.save-status')).toHaveCount(0)
-  const history = await (await page.request.get(`/api/conversations/${first.id}`)).json()
-  expect(history.messages.map((message: { content: string }) => message.content)).toEqual([
-    'Who owns the revised plan?',
-    'What was agreed on Monday?',
-  ])
-
-  const libraryTrigger = page.getByRole('button', {
-    name: 'Open conversation history',
-    exact: true,
-  })
-  if (await libraryTrigger.isVisible()) await libraryTrigger.click()
+  await openHistory(page)
   await page.getByRole('button', { name: 'New conversation', exact: true }).click()
-  const nextCreation = page.waitForResponse(
-    (response) =>
-      response.request().method() === 'POST' && response.url().endsWith('/api/conversations'),
-  )
-  await page
-    .getByRole('textbox', { name: 'Ask about selected meetings' })
-    .fill('Who owns the revised plan?')
-  await page.getByRole('button', { name: 'Send question' }).click()
-  const next = await (await nextCreation).json()
-  expect(next.id).not.toBe(first.id)
-  await expect(page.locator('.save-status')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Send question' })).toBeDisabled()
+  const second = await uploadText(page, 'Delivery review')
+  expect(second.id).not.toBe(first.id)
+  expect((await ask(page, 'What are the next steps?')).status()).toBe(201)
+  expect(
+    (await (await page.request.get('/api/conversations/' + second.id)).json()).messages,
+  ).toHaveLength(1)
 })
 
-test('an unavailable API is reported separately from demo answers and saving can recover', async ({
-  page,
-}) => {
-  await page.route('**/api/conversations', (route) =>
+test('failed message saves retry without claiming a generated answer', async ({ page }) => {
+  await page.goto('/')
+  const conversation = await uploadText(page)
+  await page.route('**/messages', (route) =>
     route.fulfill({
       status: 503,
       contentType: 'application/json',
       body: JSON.stringify({
-        error: {
-          code: 'storage_unavailable',
-          message: 'Conversation storage is unavailable. Try again.',
-        },
+        error: { message: 'Conversation storage is unavailable. Try again.' },
       }),
     }),
   )
-  await page.goto('/')
-  await page
-    .getByRole('textbox', { name: 'Ask about selected meetings' })
-    .fill('Who owns the revised plan?')
-  await page.getByRole('button', { name: 'Send question' }).click()
+  expect((await ask(page, 'Who will share the notes?')).status()).toBe(503)
   await expect(page.locator('.save-status.error')).toContainText('Latest question was not saved')
-  await expect(page.locator('.message.assistant').last()).toContainText('Priya owns')
-  await page.unroute('**/api/conversations')
+  await expect(page.locator('.messages .citation')).toHaveCount(0)
+  await page.unroute('**/messages')
+  const retry = page.waitForResponse((response) => response.url().endsWith('/messages'))
   await page.getByRole('button', { name: 'Retry saving', exact: true }).click()
+  expect((await retry).status()).toBe(201)
   await expect(page.locator('.save-status')).toHaveCount(0)
+  expect(
+    (await (await page.request.get('/api/conversations/' + conversation.id)).json()).messages,
+  ).toHaveLength(1)
 })

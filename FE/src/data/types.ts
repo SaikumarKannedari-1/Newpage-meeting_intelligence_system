@@ -14,8 +14,7 @@ export interface Meeting {
   title: string
   date: string
   source: string
-  synthetic: boolean
-  searchStatus: 'demo' | 'preview'
+  searchStatus: 'preview'
   turns: Turn[]
   owner?: Identity
 }

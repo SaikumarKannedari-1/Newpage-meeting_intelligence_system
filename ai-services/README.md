@@ -59,11 +59,11 @@ port 5000 and run `npm run dev` in `FE/` in another terminal. No CORS configurat
 is needed for this development flow because browser requests use the frontend origin.
 `FE/.env.example` documents the optional `API_PROXY_TARGET` override.
 
-The frontend creates a conversation on its first submitted question or confirmed
-upload and appends user messages and TXT files. Synthetic demo answers remain
-separate from persistence. New conversation and View as changes start a separate
-server thread on the next send or upload. The initial example, selections, and
-demo answers are not sent to the API. The frontend stores its history, drafts, and attachments
+The frontend starts empty and creates a conversation on its first confirmed
+upload or submitted question, then appends user messages and transcript files.
+New conversation and View as changes start a separate server thread on the next
+send or upload. Selections and identity claims are not sent to the API. The
+frontend stores its history, drafts, and attachments
 in browser IndexedDB and resumes the known API conversation ID when restoring a
 thread. Arbitrary server history is not listed in the UI. This does not connect
 the new standalone `conversation` table to the routes.
@@ -80,12 +80,16 @@ the new standalone `conversation` table to the routes.
 | POST | `/api/conversations/{id}/files` | Multipart `files` with optional `metadata`; appends extracted files, status 201 |
 | GET | `/api/conversations/{id}/files` | File metadata in `files`, without text or turns |
 | GET | `/api/conversations/{id}/files/{file_id}` | Extracted text, stable turns, and metadata for a file in that conversation |
+| POST | `/api/conversations/files/preview` | Multipart `files`; validates and extracts without saving files or creating a conversation, status 200 |
 
-### TXT uploads
+### Transcript uploads
 
 Each conversation accepts up to **10 files and 15 MiB (15,728,640 bytes) total**,
-including previous upload batches. Files must have a `.txt` extension and contain
-UTF-8 text (an optional BOM is accepted). Every nonempty line must contain a
+including previous upload batches. Supported formats are `.txt`, `.docx`, and
+`.vtt`. A `.vdt` extension is accepted as an alias only for valid WebVTT content;
+Teams' standard caption export uses `.vtt`.
+
+TXT files must contain UTF-8 text (an optional BOM is accepted). Every nonempty line must contain a
 timestamp, speaker, and text, for example:
 
 ```text
@@ -97,6 +101,23 @@ Timestamps accept MM:SS or HH:MM:SS. Repeated timestamps are supported; turns
 receive stable IDs derived from their file revision and source line number.
 Malformed input returns a filename and line number where possible. All files in
 a batch are validated before storage, so a failed batch saves no partial files.
+
+Teams DOCX exports may include a title/date header followed by speaker/time
+paragraphs such as `Alice 0:03` and spoken paragraphs. Inline TXT-style turns
+inside a Word document are also accepted. The extractor reads only
+`word/document.xml`; it does not unpack files, execute macros, or load external
+resources. XML entity declarations are rejected. Document XML is limited to
+15 MiB, total archive expansion to 60 MiB, and archive entries to 10,000.
+
+VTT files must start with `WEBVTT` and include valid cue time ranges. Voice tags
+such as `<v Alice>Text</v>` supply speaker names. `Alice: Text` captions are also
+recognized; cues with no speaker metadata use `Unknown speaker`. Formatting tags
+are stripped, entities decoded, and multiline speech preserved as plain text.
+Duplicate timestamps retain distinct stable turn IDs.
+
+The frontend previews TXT locally and uses the non-persisting preview endpoint
+for Teams files, so Flask must be running to preview DOCX/VTT/VDT. All formats
+are revalidated on confirmed upload. No LLM or indexing service is called.
 
 ```bash
 curl http://127.0.0.1:5000/api/conversations \
@@ -157,6 +178,19 @@ pagination return 400, missing resources return 404, incorrect content types ret
 HTTP errors are also JSON. The app does not expose database details or rejected
 message text in error responses.
 
+## Logging
+
+The service uses the installed Rich console handler with `colors=True` by default.
+Startup, completed requests (method, route template, status, duration), successful
+upload file/byte counts, and storage failures are logged to stderr. Request bodies,
+transcript text, filenames, query strings, and credentials are excluded from these
+application logs. Werkzeug retains its own development-server access logs.
+
+Set `LOG_LEVEL=DEBUG` (or another standard Python log level) in the backend `.env`
+to change verbosity. Set `LOG_COLORS=false` for plain console output when collecting
+logs. Restart Flask after changing these settings. Repeated app initialization
+replaces the service handler rather than adding duplicate handlers.
+
 ## Verification
 
 ```bash
@@ -169,4 +203,5 @@ Tests use temporary SQLite databases and block socket connections. They verify
 the CRUD lifecycle, persistence across app instances, message isolation, cascading
 deletes, input limits, pagination, recoverable storage errors, UTF-8 extraction,
 atomic upload batches, stable turn IDs, conversation-scoped file reads, and
-cumulative limits (including concurrent uploads).
+cumulative limits (including concurrent uploads), Teams DOCX paragraphs, VTT voice
+labels, VDT aliases, invalid documents/cues, preview isolation, and Word expansion limits.

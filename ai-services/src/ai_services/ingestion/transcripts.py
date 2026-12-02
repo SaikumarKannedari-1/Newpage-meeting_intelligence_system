@@ -1,4 +1,4 @@
-"""Extract UTF-8 TXT transcripts into plain text and stable, speaker-labelled turns."""
+"""Extract TXT, Teams DOCX, and WebVTT transcripts into text and stable speaker turns."""
 
 import json
 import re
@@ -8,6 +8,8 @@ from uuid import uuid4
 from werkzeug.datastructures import FileStorage, MultiDict
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 from werkzeug.utils import secure_filename
+
+from ai_services.ingestion.formats import docx_text, docx_turns, vtt_turns
 
 MAX_FILES = 10
 MAX_TOTAL_BYTES = 15 * 1024 * 1024
@@ -51,18 +53,21 @@ def parse_turns(text: str, file_id: str, filename: str) -> list[dict]:
 
 
 def extract_file(upload: FileStorage, metadata: dict) -> dict:
-    """Validate a TXT upload and decode it strictly without saving a user-controlled filesystem path."""
+    """Extract a bounded supported transcript without saving user-controlled filesystem paths."""
     original = upload.filename or ""
     filename = secure_filename(original)
-    if not filename.lower().endswith(".txt") or "\x00" in original:
-        raise BadRequest("Every file must have a .txt extension. Export transcripts as UTF-8 text.")
+    extension = filename.rsplit(".", 1)[-1].lower()
+    if extension not in {"txt", "docx", "vtt", "vdt"} or "\x00" in original:
+        raise BadRequest(
+            "Choose .txt, .docx, or .vtt transcript files (.vdt accepts WebVTT content)."
+        )
     content = upload.stream.read(MAX_TOTAL_BYTES + 1)
     if len(content) > MAX_TOTAL_BYTES:
         raise RequestEntityTooLarge(
             f"{filename}: files must fit within the 15 MB conversation limit."
         )
     try:
-        text = content.decode("utf-8-sig")
+        text = docx_text(content, filename) if extension == "docx" else content.decode("utf-8-sig")
     except UnicodeDecodeError as error:
         raise BadRequest(
             f"{filename}: save the file as UTF-8 plain text and upload it again."
@@ -71,7 +76,7 @@ def extract_file(upload: FileStorage, metadata: dict) -> dict:
         raise BadRequest(
             f"{filename}: binary/control characters are not allowed. Use UTF-8 plain text."
         )
-    title = metadata.get("title", filename[:-4].replace("_", " ").replace("-", " "))
+    title = metadata.get("title", filename.rsplit(".", 1)[0].replace("_", " ").replace("-", " "))
     meeting_date = metadata.get("date", date.today().isoformat())
     if not isinstance(title, str) or not 1 <= len(title.strip()) <= 160:
         raise BadRequest(f"{filename}: meeting title must contain 1–160 characters.")
@@ -91,7 +96,13 @@ def extract_file(upload: FileStorage, metadata: dict) -> dict:
         "text": text,
         "title": title.strip(),
         "date": meeting_date,
-        "turns": parse_turns(text, file_id, filename),
+        "turns": (
+            docx_turns(text, file_id, filename)
+            if extension == "docx"
+            else vtt_turns(text, file_id, filename)
+            if extension in {"vtt", "vdt"}
+            else parse_turns(text, file_id, filename)
+        ),
     }
 
 
@@ -105,7 +116,7 @@ def extract_uploads(files: MultiDict, form: MultiDict, allow_title: bool = False
     uploads = files.getlist("files")
     if not 1 <= len(uploads) <= MAX_FILES:
         raise BadRequest(
-            "Upload between 1 and 10 TXT files per batch; each conversation allows 10 files."
+            "Upload between 1 and 10 transcript files per batch; each conversation allows 10 files."
         )
     try:
         metadata = json.loads(form["metadata"]) if "metadata" in form else [{} for _ in uploads]

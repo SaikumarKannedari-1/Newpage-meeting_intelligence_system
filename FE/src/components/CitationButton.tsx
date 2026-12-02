@@ -1,4 +1,4 @@
-import { citationDay } from '../data/seed'
+import { citationDay } from '../data/dates'
 import type { Citation, Meeting } from '../data/types'
 import { Icon } from './Icon'
 
