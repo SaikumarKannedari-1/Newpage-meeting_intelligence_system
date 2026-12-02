@@ -13,6 +13,7 @@ from werkzeug.exceptions import HTTPException
 from ai_services.api.routes import blueprint
 from ai_services.observability.logging import configure_logging
 from ai_services.storage.conversations import ConversationStore
+from ai_services.storage.milvus import init_milvus, log_milvus_startup_status
 
 
 def create_app(config: dict | None = None) -> Flask:
@@ -28,14 +29,20 @@ def create_app(config: dict | None = None) -> Flask:
         MAX_FORM_PARTS=32,
         LOG_LEVEL=os.environ.get("LOG_LEVEL") or "INFO",
         LOG_COLORS=os.environ.get("LOG_COLORS", "true").lower() in {"true", "1", "yes"},
+        MILVUS_URI=os.environ.get("MILVUS_URI", ""),
+        MILVUS_TOKEN=os.environ.get("MILVUS_TOKEN", ""),
+        MILVUS_DB_NAME=os.environ.get("MILVUS_DB_NAME") or "default",
+        MILVUS_TIMEOUT=os.environ.get("MILVUS_TIMEOUT") or 10.0,
+        MILVUS_CHECK_ON_STARTUP=os.environ.get("MILVUS_CHECK_ON_STARTUP", "true").lower()
+        in {"true", "1", "yes"},
     )
     if config:
         app.config.update(config)
     configure_logging(app, colors=app.config["LOG_COLORS"])
+    init_milvus(app)
     Path(app.instance_path).mkdir(parents=True, exist_ok=True)
     app.extensions["conversation_store"] = ConversationStore(app.config["DATABASE_URL"])
     app.register_blueprint(blueprint)
-    app.logger.info("Meeting Intelligence API initialized")
 
     @app.before_request
     def limit_json_body() -> None:
@@ -86,4 +93,8 @@ def create_app(config: dict | None = None) -> Flask:
             }
         ), 503
 
+    app.logger.info("Meeting Intelligence API initialized")
+    # Tests stay offline; normal startup checks can be disabled for maintenance or CLI-only use.
+    if not app.testing and app.config["MILVUS_CHECK_ON_STARTUP"]:
+        log_milvus_startup_status(app)
     return app

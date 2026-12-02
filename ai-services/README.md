@@ -178,6 +178,71 @@ pagination return 400, missing resources return 404, incorrect content types ret
 HTTP errors are also JSON. The app does not expose database details or rejected
 message text in error responses.
 
+## Zilliz Cloud / Milvus connection
+
+The existing pinned `pymilvus` dependency provides the Zilliz client. Add these
+backend-only settings to `ai-services/.env` using `.env.example` as a template:
+
+```dotenv
+MILVUS_URI=https://YOUR_CLUSTER_ENDPOINT
+MILVUS_TOKEN=
+MILVUS_DB_NAME=default
+MILVUS_TIMEOUT=10
+```
+
+Copy the HTTPS cluster endpoint from Zilliz Cloud's connection details. Set
+`MILVUS_TOKEN` locally to a Zilliz API key with access to the target database, or
+cluster credentials in `username:password` form. Keep credentials out of the URI,
+frontend environment, and Git. These parameters follow the
+[Zilliz MilvusClient contract](https://docs.zilliz.com/reference/python/python/Client-MilvusClient).
+
+`MILVUS_DB_NAME` selects an existing database; the default is `default`.
+`MILVUS_TIMEOUT` is a positive number of seconds up to 60 (default 10), passed
+to SDK connection establishment and metadata checks. An HTTPS endpoint without
+embedded credentials, query parameters, or a URL path is required. The client
+does not create a database or fall back to a local Milvus Lite file.
+
+Check the connection from `ai-services/`:
+
+```bash
+source .venv/bin/activate
+PYTHONPATH=src python -m flask --app ai_services.app:create_app check-milvus
+```
+
+The command connects and lists collection metadata to verify authenticated read
+access, prints the database and collection count, then closes its client. Zero
+collections is a successful connection. The configured key must permit listing
+collections. Missing settings, invalid configuration, or an unavailable cluster
+produce a nonzero exit code. Application messages omit credentials, endpoint
+values, collection names, and raw provider exception details.
+
+`config/milvus.py` validates settings. `storage/milvus.py` registers a lazy
+connection at `app.extensions["milvus"]`; future backend services can access
+`current_app.extensions["milvus"].get_client()`. A client is reused across
+requests, closed on application cleanup/process shutdown, and reset after a
+failed connectivity check so a subsequent check can reconnect.
+
+Normal service startup now performs one authenticated, read-only connection
+check and logs `Milvus startup check: CONNECTED` with a collection count on
+success. An empty cluster is healthy. Missing URI/token logs `NOT CONFIGURED`;
+connection or read-access failure logs `UNAVAILABLE`. Flask startup continues
+after these failures so existing conversation/upload routes remain usable.
+The check runs during app initialization, before the server accepts requests,
+and uses the configured SDK timeouts. A successful client is retained for reuse.
+
+Set `MILVUS_CHECK_ON_STARTUP=false` to skip the automatic check (for example,
+when running CLI-only commands). Automated tests skip it regardless of this
+setting, unless directly exercising the startup behavior with a mock SDK.
+Existing conversation and upload requests do not perform their own cloud checks.
+Leaving both URI and token blank allows SQLite-only development. Invalid
+settings are still rejected at startup with a sanitized field error. Restart
+Flask after changing settings. There is no public connection-check HTTP endpoint.
+
+This step adds connection infrastructure only: no collections, vector schema,
+embeddings, transcript indexing, retrieval, or LLM calls. Unit tests mock the SDK
+and require neither credentials nor network access. A live cluster check requires
+your actual endpoint and token.
+
 ## Logging
 
 The service uses the installed Rich console handler with `colors=True` by default.
@@ -205,3 +270,7 @@ deletes, input limits, pagination, recoverable storage errors, UTF-8 extraction,
 atomic upload batches, stable turn IDs, conversation-scoped file reads, and
 cumulative limits (including concurrent uploads), Teams DOCX paragraphs, VTT voice
 labels, VDT aliases, invalid documents/cues, preview isolation, and Word expansion limits.
+Milvus tests cover lazy/concurrent client reuse, configuration validation, secret
+redaction in application errors, timeouts, failure recovery, cleanup, CLI status,
+and independence from SQLite routes using a mocked SDK. Startup tests also
+verify connected, unavailable, and unconfigured logs and the opt-out behavior.
