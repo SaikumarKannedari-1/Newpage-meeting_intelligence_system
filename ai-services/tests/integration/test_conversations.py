@@ -3,12 +3,11 @@
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from ai_services.app import create_app
-from ai_services.storage.conversations import Message
 
 
 def test_conversation_lifecycle(client, app):
@@ -60,7 +59,9 @@ def test_conversation_lifecycle(client, app):
     assert client.get(url).status_code == 404
     assert client.get("/api/conversations").get_json()["total"] == 0
     with Session(app.extensions["conversation_store"].engine) as session:
-        assert session.scalar(select(func.count()).select_from(Message)) == 0
+        assert (
+            session.scalar(text("SELECT count(*) FROM conversation WHERE is_active_data=TRUE")) == 0
+        )
 
 
 def test_saved_data_survives_another_app_instance(app, client):

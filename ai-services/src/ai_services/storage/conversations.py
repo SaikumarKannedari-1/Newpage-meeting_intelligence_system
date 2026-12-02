@@ -1,269 +1,484 @@
-"""Persist conversations and their user messages with request-scoped transactions."""
+"""Persist sessions, real message exchanges, and attachments using the canonical SQLite schema."""
 
-import json
+import logging
+import sqlite3
+import threading
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter
 from uuid import uuid4
 
-from sqlalchemy import ForeignKey, Integer, String, Text, create_engine, event, func, select, update
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+from sqlalchemy import create_engine, event
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import StaticPool
-from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
+from werkzeug.exceptions import BadRequest, Conflict, Gone, RequestEntityTooLarge
 
+from ai_services.config.sqlite import SQLiteSettings
 from ai_services.ingestion.transcripts import MAX_FILES, MAX_TOTAL_BYTES
+from ai_services.observability.diagnostics import log_failure
+from ai_services.storage.artifacts import ArtifactStore
+from ai_services.storage.meeting_records import (
+    LOCAL_ACTOR_ID,
+    LOCAL_TENANT_ID,
+    file_response,
+    insert_meeting,
+    meeting_payload,
+    meeting_values,
+)
+from ai_services.storage.sqlite_schema import initialize_schema
+from ai_services.storage.uploads import StagedUpload, stage_uploads
+
+logger = logging.getLogger(__name__)
 
 
 def utc_timestamp() -> str:
-    """Return a sortable UTC timestamp with an explicit timezone marker."""
+    """Return sortable UTC audit timestamps with an explicit timezone marker."""
     return datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
-class Base(DeclarativeBase):
-    """Hold the conversation tables' shared SQLAlchemy metadata."""
+class ConversationStore:
+    """Use SQLite for real records and scoped JSON files for empty-session metadata and previews."""
 
+    def __init__(
+        self,
+        database_url: str,
+        *,
+        tenant_id: str = LOCAL_TENANT_ID,
+        actor_id: str = LOCAL_ACTOR_ID,
+        timeout: float = 10.0,
+    ):
+        """Initialize canonical storage with a validated lock timeout and preserve existing data."""
+        self.timeout = SQLiteSettings.from_config({"SQLITE_TIMEOUT": timeout}).timeout
+        options = {"connect_args": {"check_same_thread": False, "timeout": self.timeout}}
+        if database_url in {"sqlite://", "sqlite:///:memory:"}:
+            options["poolclass"] = StaticPool
+        self.engine = create_engine(database_url, **options)
+        if self.engine.dialect.name != "sqlite":
+            self.engine.dispose()
+            raise ValueError("Meeting storage requires a SQLite DATABASE_URL.")
+        event.listen(self.engine, "connect", self._configure_sqlite)
+        self._memory_lock = threading.RLock()
+        self._temporary = None
+        self.in_memory = self.engine.url.database in {None, "", ":memory:"}
+        if self.in_memory:
+            self._temporary = TemporaryDirectory(prefix="meeting-storage-")
+            root = Path(self._temporary.name)
+        else:
+            database = Path(self.engine.url.database).resolve()
+            database.parent.mkdir(parents=True, exist_ok=True)
+            root = database.with_suffix(".files")
+        self.artifacts = ArtifactStore(root, tenant_id)
+        self.tenant_id = self.artifacts.tenant_id
+        self.actor_id = actor_id
+        try:
+            with self._connection() as connection:
+                initialize_schema(connection)
+        except Exception:
+            self.engine.dispose()
+            raise
 
-class Conversation(Base):
-    """Represent a named conversation independently of any inference provider."""
+    def _configure_sqlite(self, connection, connection_record) -> None:
+        """Enable foreign keys and apply the configured lock timeout to every pooled connection."""
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute(f"PRAGMA busy_timeout={max(1, int(self.timeout * 1000))}")
 
-    __tablename__ = "conversations"
+    @contextmanager
+    def _connection(self, *, write: bool = False, operation: str = "storage"):
+        """Manage short transactions and diagnose connect/begin/execute/commit failures without SQL values."""
+        with self._memory_lock:
+            pooled = None
+            connection = None
+            phase = "connect"
+            started = perf_counter()
+            try:
+                pooled = self.engine.raw_connection()
+                connection = pooled.driver_connection
+                connection.row_factory = sqlite3.Row
+                if write:
+                    phase = "begin_immediate"
+                    connection.execute("BEGIN IMMEDIATE")
+                phase = "execute"
+                yield connection
+                if write:
+                    phase = "commit"
+                    connection.commit()
+            except BaseException as error:
+                if isinstance(error, (sqlite3.Error, SQLAlchemyError)):
+                    log_failure(
+                        logger,
+                        "sqlite.transaction_failed",
+                        error,
+                        operation=operation,
+                        phase=phase,
+                        write=write,
+                        duration_ms=f"{(perf_counter() - started) * 1000:.2f}",
+                        timeout_s=self.timeout,
+                    )
+                if write and connection is not None:
+                    try:
+                        connection.rollback()
+                    except sqlite3.Error as rollback_error:
+                        log_failure(
+                            logger, "sqlite.rollback_failed", rollback_error, operation=operation
+                        )
+                raise
+            finally:
+                if pooled is not None:
+                    pooled.close()
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    title: Mapped[str] = mapped_column(String(160))
-    created_at: Mapped[str] = mapped_column(String(32), index=True)
-    updated_at: Mapped[str] = mapped_column(String(32))
+    def has_new_uploads(self, session_id: str, request_ids: list[str]) -> bool:
+        """Identify new scoped requests before remote checks without holding a write transaction."""
+        with self._connection(operation="check_upload_request_ids") as connection:
+            return any(
+                connection.execute(
+                    "SELECT 1 FROM meeting WHERE tenantid=? AND sessionid=? AND upload_request_id=?",
+                    (self.tenant_id, session_id, request_id),
+                ).fetchone()
+                is None
+                for request_id in request_ids
+            )
 
-    def as_dict(self) -> dict:
-        """Serialize metadata using the frontend's camelCase field convention."""
+    @staticmethod
+    def _metadata(record: dict) -> dict:
+        """Expose the established four-field chat metadata contract without private scope flags."""
+        return {key: record[key] for key in ("id", "title", "createdAt", "updatedAt")}
+
+    def _session_record(self, connection, session_id: str) -> dict | None:
+        """Resolve owned session metadata or derive it from existing canonical rows."""
+        record = self.artifacts.read(self.artifacts.session_key(session_id))
+        if record is not None:
+            return (
+                record
+                if record.get("isActive", True) and record.get("tenantid") == self.tenant_id
+                else None
+            )
+        rows = connection.execute(
+            "SELECT created_date, updated_date, input AS title FROM conversation "
+            "WHERE tenantid=? AND sessionid=? AND is_active_data=TRUE "
+            "UNION ALL SELECT created_date, updated_date, meeting_name AS title FROM meeting "
+            "WHERE tenantid=? AND sessionid=? AND is_active_data=TRUE ORDER BY created_date",
+            (self.tenant_id, session_id, self.tenant_id, session_id),
+        ).fetchall()
+        if not rows:
+            return None
         return {
-            "id": self.id,
-            "title": self.title,
-            "createdAt": self.created_at,
-            "updatedAt": self.updated_at,
+            "id": session_id,
+            "tenantid": self.tenant_id,
+            "isActive": True,
+            "title": (rows[0]["title"] or "New conversation")[:160],
+            "createdAt": min(row["created_date"] for row in rows),
+            "updatedAt": max(row["updated_date"] for row in rows),
         }
 
-
-class Message(Base):
-    """Store literal user content belonging to exactly one conversation."""
-
-    __tablename__ = "conversation_messages"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    conversation_id: Mapped[str] = mapped_column(
-        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
-    )
-    content: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[str] = mapped_column(String(32))
-
-    def as_dict(self) -> dict:
-        """Expose saved user text without fabricating an assistant response."""
-        return {
-            "id": self.id,
-            "conversationId": self.conversation_id,
-            "role": "user",
-            "content": self.content,
-            "createdAt": self.created_at,
-        }
-
-
-class TranscriptFile(Base):
-    """Persist extracted text and stable turn IDs belonging to an existing API conversation."""
-
-    __tablename__ = "conversation_files"
-
-    id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    conversation_id: Mapped[str] = mapped_column(
-        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
-    )
-    filename: Mapped[str] = mapped_column(Text)
-    size_bytes: Mapped[int] = mapped_column(Integer)
-    text: Mapped[str] = mapped_column(Text)
-    title: Mapped[str] = mapped_column(String(160))
-    date: Mapped[str] = mapped_column(String(10))
-    turns_json: Mapped[str] = mapped_column(Text)
-    created_at: Mapped[str] = mapped_column(String(32))
-
-    def as_dict(self, include_text: bool = True) -> dict:
-        """Expose extraction results while keeping list responses lightweight."""
-        result = {
-            "id": self.id,
-            "conversationId": self.conversation_id,
-            "filename": self.filename,
-            "sizeBytes": self.size_bytes,
-            "title": self.title,
-            "date": self.date,
-            "revisionId": f"{self.id}-r1",
-            "createdAt": self.created_at,
-            "extractionStatus": "extracted",
-            "searchStatus": "preview",
-        }
-        if include_text:
-            result.update(text=self.text, turns=json.loads(self.turns_json))
+    def _touch(self, record: dict, **changes) -> dict:
+        """Save session-only metadata without inventing a chat exchange in SQLite."""
+        result = {**record, **changes, "updatedAt": utc_timestamp()}
+        self.artifacts.write(self.artifacts.session_key(record["id"]), result)
         return result
 
-
-class ConversationStore:
-    """Own the database engine while opening a fresh session for each operation."""
-
-    def __init__(self, database_url: str):
-        """Create the initial tables and enable cascading deletes for SQLite."""
-        options = {}
-        if database_url in {"sqlite://", "sqlite:///:memory:"}:
-            options = {"poolclass": StaticPool, "connect_args": {"check_same_thread": False}}
-        self.engine = create_engine(database_url, **options)
-        if self.engine.dialect.name == "sqlite":
-            event.listen(self.engine, "connect", self._configure_sqlite)
-        Base.metadata.create_all(self.engine)
-
-    @staticmethod
-    def _configure_sqlite(connection, connection_record) -> None:
-        """Enforce foreign keys so deleting a conversation also deletes its messages."""
-        cursor = connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-
-    def create(self, title: str, files: list[dict] | None = None) -> dict:
-        """Persist and return a new conversation with an empty message history."""
+    def create(
+        self, title: str, files: list[dict] | None = None, *, session_id: str | None = None
+    ) -> dict:
+        """Create or resume a stable chat session and resolve uploads without placeholder exchanges."""
+        identifier = session_id or str(uuid4())
         timestamp = utc_timestamp()
-        with Session(self.engine) as session, session.begin():
-            conversation = Conversation(
-                id=str(uuid4()), title=title, created_at=timestamp, updated_at=timestamp
-            )
-            session.add(conversation)
-            result = {**conversation.as_dict(), "messages": []}
-            if files:
-                session.flush()
-                result["files"] = self._store_files(session, conversation.id, files)
-            return result
+        created_keys = []
+        new_session = False
+        try:
+            with stage_uploads(self.artifacts, files or []) as staged:
+                with self._connection(write=True, operation="create_conversation") as connection:
+                    record = self._session_record(connection, identifier)
+                    if record is None:
+                        tombstone = self.artifacts.read(self.artifacts.session_key(identifier))
+                        existing_rows = connection.execute(
+                            "SELECT 1 FROM meeting WHERE tenantid=? AND sessionid=? UNION ALL "
+                            "SELECT 1 FROM conversation WHERE tenantid=? AND sessionid=? LIMIT 1",
+                            (self.tenant_id, identifier, self.tenant_id, identifier),
+                        ).fetchone()
+                        if tombstone is not None or existing_rows:
+                            raise Gone("This session was deleted. Start a new conversation.")
+                        record = {
+                            "id": identifier,
+                            "tenantid": self.tenant_id,
+                            "title": title,
+                            "createdAt": timestamp,
+                            "updatedAt": timestamp,
+                            "isActive": True,
+                        }
+                        new_session = True
+                    results = self._store_files(connection, identifier, staged, created_keys)
+                    if new_session:
+                        self.artifacts.write(self.artifacts.session_key(identifier), record)
+                    elif created_keys:
+                        self._touch(record)
+                result = self.get(identifier)
+                if files:
+                    result["files"] = results
+                return result
+        except BaseException:
+            self._cleanup(created_keys)
+            if new_session:
+                with self._connection() as connection:
+                    referenced = connection.execute(
+                        "SELECT 1 FROM meeting WHERE tenantid=? AND sessionid=? LIMIT 1",
+                        (self.tenant_id, identifier),
+                    ).fetchone()
+                if referenced is None:
+                    self.artifacts.remove(self.artifacts.session_key(identifier))
+            raise
 
-    @staticmethod
-    def _store_files(session: Session, conversation_id: str, files: list[dict]) -> list[dict]:
-        """Insert a validated batch atomically and retain its extracted speaker-turn identities."""
-        rows = []
-        for item in files:
-            row = TranscriptFile(
-                id=item["id"],
-                conversation_id=conversation_id,
-                filename=item["filename"],
-                size_bytes=item["sizeBytes"],
-                text=item["text"],
-                title=item["title"],
-                date=item["date"],
-                turns_json=json.dumps(item["turns"], ensure_ascii=False),
-                created_at=utc_timestamp(),
+    def _cleanup(self, keys: list[str]) -> None:
+        """Remove rolled-back publications while preserving files referenced by a committed meeting."""
+        if not keys:
+            return
+        try:
+            with self._connection() as connection:
+                rows = connection.execute(
+                    "SELECT meeting_id,source_key FROM meeting WHERE tenantid=? AND source_key IN ("
+                    + ",".join("?" for _ in keys)
+                    + ")",
+                    (self.tenant_id, *keys),
+                ).fetchall()
+            protected = set()
+            for row in rows:
+                protected.update(
+                    (
+                        row["source_key"],
+                        self.artifacts.meeting_key(row["meeting_id"]),
+                        self.artifacts.receipt_key(row["meeting_id"]),
+                    )
+                )
+            for key in keys:
+                if key not in protected:
+                    self.artifacts.remove(key)
+        except sqlite3.Error:
+            logger.warning(
+                "Upload cleanup deferred because storage could not confirm committed source references."
             )
-            session.add(row)
-            rows.append(row.as_dict())
-        return rows
+
+    def _store_files(
+        self, connection, session_id: str, staged: list[StagedUpload], created_keys: list[str]
+    ) -> list[dict]:
+        """Resolve scoped request IDs first, enforce only incremental limits, and publish new attachments."""
+        existing = {}
+        for upload in staged:
+            request_id = upload.item["uploadRequestId"]
+            row = connection.execute(
+                "SELECT * FROM meeting WHERE tenantid=? AND sessionid=? AND upload_request_id=?",
+                (self.tenant_id, session_id, request_id),
+            ).fetchone()
+            if row is None:
+                continue
+            if not row["is_active_data"]:
+                raise Gone(
+                    "This upload belongs to a deleted attachment and cannot be restored by retrying."
+                )
+            payload = meeting_payload(dict(row), self.artifacts, include_text=False)
+            if (
+                payload.get("uploadFingerprint")
+                and payload["uploadFingerprint"] != upload.fingerprint
+            ):
+                raise Conflict(
+                    "This uploadRequestId was already used for different file content or metadata. Restore the original selection or select a new file."
+                )
+            existing[request_id] = dict(row)
+        new = [upload for upload in staged if upload.item["uploadRequestId"] not in existing]
+        self._check_limits(connection, session_id, [upload.item for upload in new])
+        results = []
+        for upload in staged:
+            row = existing.get(upload.item["uploadRequestId"])
+            if row is None:
+                upload.publish(self.artifacts, created_keys)
+                row = meeting_values(
+                    upload.item,
+                    session_id,
+                    self.tenant_id,
+                    self.actor_id,
+                    upload.source_key,
+                    utc_timestamp(),
+                )
+                insert_meeting(connection, row)
+            logger.info(
+                "upload.attachment_resolved phase=WRITE_PENDING meeting_id=%s upload_request_id=%s session_id=%s source_key=%s reused=%s",
+                row["meeting_id"],
+                upload.item["uploadRequestId"],
+                session_id,
+                row["source_key"],
+                upload.item["uploadRequestId"] in existing,
+            )
+            results.append(file_response(row, self.artifacts))
+        return results
+
+    def _check_limits(self, connection, session_id: str, files: list[dict]) -> None:
+        """Count only new attachments after deduplication while holding the SQLite write lock."""
+        if not files:
+            return
+        rows = connection.execute(
+            "SELECT * FROM meeting WHERE tenantid=? AND sessionid=? AND is_active_data=TRUE",
+            (self.tenant_id, session_id),
+        ).fetchall()
+        if len(rows) + len(files) > MAX_FILES:
+            raise BadRequest(
+                "A conversation can contain at most 10 files, including previous uploads."
+            )
+        size = sum(
+            meeting_payload(dict(row), self.artifacts, include_text=False)["sizeBytes"]
+            for row in rows
+        )
+        if size + sum(item["sizeBytes"] for item in files) > MAX_TOTAL_BYTES:
+            raise RequestEntityTooLarge(
+                "A conversation can contain at most 15 MB of files, including previous uploads."
+            )
 
     def add_files(self, conversation_id: str, files: list[dict]) -> list[dict] | None:
-        """Enforce cumulative limits inside the same write transaction that saves the batch."""
-        with Session(self.engine) as session, session.begin():
-            # Acquire the parent write lock before counting files to serialize concurrent uploads.
-            changed = session.execute(
-                update(Conversation)
-                .where(Conversation.id == conversation_id)
-                .values(updated_at=utc_timestamp())
-            )
-            if changed.rowcount == 0:
-                return None
-            count, size = session.execute(
-                select(func.count(), func.coalesce(func.sum(TranscriptFile.size_bytes), 0)).where(
-                    TranscriptFile.conversation_id == conversation_id
-                )
-            ).one()
-            if count + len(files) > MAX_FILES:
-                raise BadRequest(
-                    "A conversation can contain at most 10 files, including previous uploads."
-                )
-            if size + sum(item["sizeBytes"] for item in files) > MAX_TOTAL_BYTES:
-                raise RequestEntityTooLarge(
-                    "A conversation can contain at most 15 MB of files, including previous uploads."
-                )
-            return self._store_files(session, conversation_id, files)
+        """Append or replay attachments in one scoped transaction and clean unused staging files."""
+        created_keys = []
+        try:
+            with (
+                stage_uploads(self.artifacts, files) as staged,
+                self._connection(write=True, operation="attach_transcripts") as connection,
+            ):
+                record = self._session_record(connection, conversation_id)
+                if record is None:
+                    return None
+                result = self._store_files(connection, conversation_id, staged, created_keys)
+                if created_keys:
+                    self._touch(record)
+                return result
+        except BaseException:
+            self._cleanup(created_keys)
+            raise
 
     def list_files(self, conversation_id: str) -> list[dict] | None:
-        """Return extraction metadata only for files in the requested conversation."""
-        with Session(self.engine) as session:
-            if session.get(Conversation, conversation_id) is None:
+        """List only active attachments in the backend tenant and requested session."""
+        with self._connection() as connection:
+            if self._session_record(connection, conversation_id) is None:
                 return None
-            rows = session.scalars(
-                select(TranscriptFile)
-                .where(TranscriptFile.conversation_id == conversation_id)
-                .order_by(TranscriptFile.created_at, TranscriptFile.id)
+            rows = connection.execute(
+                "SELECT * FROM meeting WHERE tenantid=? AND sessionid=? AND is_active_data=TRUE "
+                "ORDER BY created_date, meeting_id",
+                (self.tenant_id, conversation_id),
             )
-            return [row.as_dict(include_text=False) for row in rows]
+            return [file_response(dict(row), self.artifacts, include_text=False) for row in rows]
 
     def get_file(self, conversation_id: str, file_id: str) -> dict | None:
-        """Retrieve full extracted text only when the file belongs to the requested conversation."""
-        with Session(self.engine) as session:
-            row = session.get(TranscriptFile, file_id)
-            return row.as_dict() if row and row.conversation_id == conversation_id else None
+        """Read an attachment only when both its tenant and active session match."""
+        with self._connection() as connection:
+            if self._session_record(connection, conversation_id) is None:
+                return None
+            row = connection.execute(
+                "SELECT * FROM meeting WHERE tenantid=? AND sessionid=? AND meeting_id=? AND is_active_data=TRUE",
+                (self.tenant_id, conversation_id, file_id),
+            ).fetchone()
+            return file_response(dict(row), self.artifacts) if row else None
 
     def list(self, limit: int, offset: int) -> dict:
-        """Return a stable, paginated list of conversation metadata, newest first."""
-        with Session(self.engine) as session:
-            statement = (
-                select(Conversation)
-                .order_by(Conversation.created_at.desc(), Conversation.id.desc())
-                .limit(limit)
-                .offset(offset)
+        """Combine empty-session manifests and canonical rows into a stable scoped chat listing."""
+        with self._connection() as connection:
+            ids = {row["id"] for row in self.artifacts.sessions()}
+            ids.update(
+                row[0]
+                for row in connection.execute(
+                    "SELECT sessionid FROM conversation WHERE tenantid=? AND is_active_data=TRUE "
+                    "UNION SELECT sessionid FROM meeting WHERE tenantid=? AND is_active_data=TRUE",
+                    (self.tenant_id, self.tenant_id),
+                )
             )
-            conversations = session.scalars(statement).all()
-            total = session.scalar(select(func.count()).select_from(Conversation))
+            records = [self._session_record(connection, identifier) for identifier in ids]
+            records = [record for record in records if record is not None]
+            records.sort(key=lambda record: (record["createdAt"], record["id"]), reverse=True)
             return {
-                "conversations": [conversation.as_dict() for conversation in conversations],
-                "total": total,
+                "conversations": [
+                    self._metadata(record) for record in records[offset : offset + limit]
+                ],
+                "total": len(records),
                 "limit": limit,
                 "offset": offset,
             }
 
     def get(self, conversation_id: str) -> dict | None:
-        """Read one conversation and its chronologically ordered message history."""
-        with Session(self.engine) as session:
-            conversation = session.get(Conversation, conversation_id)
-            if conversation is None:
+        """Return real question/answer rows in chronological order without fabricating replies."""
+        with self._connection() as connection:
+            record = self._session_record(connection, conversation_id)
+            if record is None:
                 return None
-            statement = (
-                select(Message)
-                .where(Message.conversation_id == conversation_id)
-                .order_by(Message.created_at, Message.id)
-            )
-            return {
-                **conversation.as_dict(),
-                "messages": [message.as_dict() for message in session.scalars(statement)],
-            }
+            messages = []
+            for row in connection.execute(
+                "SELECT * FROM conversation WHERE tenantid=? AND sessionid=? AND is_active_data=TRUE ORDER BY created_date,id",
+                (self.tenant_id, conversation_id),
+            ):
+                if row["input"] is not None:
+                    messages.append(
+                        {
+                            "id": row["id"],
+                            "conversationId": row["sessionid"],
+                            "role": "user",
+                            "content": row["input"],
+                            "createdAt": row["created_date"],
+                        }
+                    )
+                if row["output"] is not None:
+                    messages.append(
+                        {
+                            "id": row["id"] + "-answer",
+                            "conversationId": row["sessionid"],
+                            "role": "assistant",
+                            "content": row["output"],
+                            "createdAt": row["updated_date"],
+                        }
+                    )
+            return {**self._metadata(record), "messages": messages}
 
     def rename(self, conversation_id: str, title: str) -> dict | None:
-        """Change the title without modifying the saved message history."""
-        with Session(self.engine) as session, session.begin():
-            conversation = session.get(Conversation, conversation_id)
-            if conversation is None:
-                return None
-            conversation.title = title
-            conversation.updated_at = utc_timestamp()
-            return conversation.as_dict()
+        """Rename session metadata without inserting or modifying question/answer content."""
+        with self._connection(write=True) as connection:
+            record = self._session_record(connection, conversation_id)
+            return self._metadata(self._touch(record, title=title)) if record else None
 
     def delete(self, conversation_id: str) -> bool:
-        """Delete one conversation and cascade deletion to its associated messages."""
-        with Session(self.engine) as session, session.begin():
-            conversation = session.get(Conversation, conversation_id)
-            if conversation is None:
+        """Soft-delete scoped meetings and exchanges while retaining artifacts for audit and recovery."""
+        with self._connection(write=True) as connection:
+            record = self._session_record(connection, conversation_id)
+            if record is None:
                 return False
-            session.delete(conversation)
+            timestamp = utc_timestamp()
+            for table in ("meeting", "conversation"):
+                connection.execute(
+                    f"UPDATE {table} SET is_active_data=FALSE, updated_by=?, updated_date=? WHERE tenantid=? AND sessionid=?",
+                    (self.actor_id, timestamp, self.tenant_id, conversation_id),
+                )
+            self._touch(record, isActive=False)
             return True
 
     def add_message(self, conversation_id: str, content: str) -> dict | None:
-        """Append user text and update the parent timestamp in a single transaction."""
-        with Session(self.engine) as session, session.begin():
-            conversation = session.get(Conversation, conversation_id)
-            if conversation is None:
+        """Insert one real question with an empty answer and update audit metadata."""
+        with self._connection(write=True) as connection:
+            record = self._session_record(connection, conversation_id)
+            if record is None:
                 return None
-            timestamp = utc_timestamp()
-            message = Message(
-                id=str(uuid4()),
-                conversation_id=conversation_id,
-                content=content,
-                created_at=timestamp,
+            identifier, timestamp = str(uuid4()), utc_timestamp()
+            connection.execute(
+                "INSERT INTO conversation(id, sessionid, tenantid, input, output, conversation_type, "
+                "created_by, updated_by, created_date, updated_date, is_active_data) VALUES(?,?,?,?,NULL,?,?,?,?,?,TRUE)",
+                (
+                    identifier,
+                    conversation_id,
+                    self.tenant_id,
+                    content,
+                    "user",
+                    self.actor_id,
+                    self.actor_id,
+                    timestamp,
+                    timestamp,
+                ),
             )
-            session.add(message)
-            conversation.updated_at = timestamp
-            return message.as_dict()
+            self._touch(record)
+            return {
+                "id": identifier,
+                "conversationId": conversation_id,
+                "role": "user",
+                "content": content,
+                "createdAt": timestamp,
+            }

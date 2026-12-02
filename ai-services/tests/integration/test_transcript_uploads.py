@@ -6,12 +6,11 @@ from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ai_services.app import create_app
 from ai_services.ingestion.transcripts import MAX_TOTAL_BYTES
-from ai_services.storage.conversations import TranscriptFile
 
 TEXT = b"[09:12] Priya: First turn.\n[09:12] Ravi: Different turn at the same time."
 
@@ -90,7 +89,7 @@ def test_append_plain_text_isolation_and_cascade(client, app):
     assert client.get(f"/api/conversations/{second}/files").get_json()["files"] == []
     assert client.delete(f"/api/conversations/{first}").status_code == 204
     with Session(app.extensions["conversation_store"].engine) as session:
-        assert session.scalar(select(func.count()).select_from(TranscriptFile)) == 0
+        assert session.scalar(text("SELECT count(*) FROM meeting WHERE is_active_data=TRUE")) == 0
 
 
 @pytest.mark.parametrize(

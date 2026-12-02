@@ -3,14 +3,15 @@ import type { Turn } from './types'
 export const MAX_TRANSCRIPT_FILES = 10
 export const MAX_TRANSCRIPT_BYTES = 15 * 1024 * 1024
 
-/** Parse bracketed or bare timestamps followed by a speaker label and spoken text. */
+/** Parse timestamped turns while retaining source positions and optional section headings. */
 export function parseTranscript(content: string, revisionId: string): Turn[] {
   const turns: Turn[] = []
   for (const [index, line] of content
     .replace(/^\uFEFF/, '')
-    .split(/\r?\n/)
+    .split(/\r\n|\r|\n/)
     .entries()) {
     if (!line.trim()) continue
+    if (/^#{1,6}\s+\S/.test(line.trim())) continue
     const match = line
       .trim()
       .match(
@@ -34,7 +35,8 @@ export function parseTranscript(content: string, revisionId: string): Turn[] {
     const text = match[4].trim()
     if (!speaker || !text)
       throw new Error(`Line ${index + 1}: include a speaker name and spoken text.`)
-    turns.push({ id: `${revisionId}-line-${index + 1}`, timestamp, speaker, text })
+    turns.push({ id: `${revisionId}-line-${index + 1}`, timestamp, speaker, text,
+      lineNumber: index + 1, endLineNumber: index + 1, originalTimestamp: timestamp })
   }
   if (!turns.length)
     throw new Error(

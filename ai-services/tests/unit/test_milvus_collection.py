@@ -194,9 +194,14 @@ def test_collection_name_is_validated(name):
 def test_collection_initialization_runs_during_startup_and_failure_is_nonfatal(
     tmp_path, collection_connection, monkeypatch, caplog, failure
 ):
-    """Wire the real startup path to conditional creation while keeping SQLite routes available."""
+    """Validate startup metadata without creating collections and keep SQLite routes available."""
     _, client = collection_connection
-    monkeypatch.setattr(milvus, "build_collection_schema", Mock(return_value=object()))
+    client.has_collection.return_value = True
+    client.describe_collection.return_value = build_collection_schema(1536).to_dict()
+    client.list_indexes.return_value = ["dense", "sparse"]
+    client.describe_index.side_effect = [
+        {**index.to_dict(), "state": "Finished"} for index in build_collection_indexes()
+    ]
     if failure:
         client.has_collection.side_effect = RuntimeError("private-token")
     with caplog.at_level(logging.INFO, logger="ai_services"):
@@ -213,11 +218,11 @@ def test_collection_initialization_runs_during_startup_and_failure_is_nonfatal(
             assert app.test_client().get("/api/conversations").status_code == 200
             assert "Milvus startup check: CONNECTED" in caplog.text
             if failure:
-                assert "Milvus collection initialization: UNAVAILABLE" in caplog.text
+                assert "Milvus collection validation: NOT READY" in caplog.text
                 client.create_collection.assert_not_called()
             else:
-                assert "CREATED collection=test_transcripts" in caplog.text
-                client.create_collection.assert_called_once()
+                assert "COMPATIBLE collection=test_transcripts" in caplog.text
+                client.create_collection.assert_not_called()
             assert "private-token" not in caplog.text
         finally:
             app.extensions["milvus"].close()

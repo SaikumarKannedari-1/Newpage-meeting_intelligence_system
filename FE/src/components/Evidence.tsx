@@ -3,6 +3,7 @@ import { formatMeetingDate } from '../data/dates'
 import type { EvidenceSource, Meeting } from '../data/types'
 import { Icon } from './Icon'
 import { MeetingScope } from './MeetingScope'
+import { ingestionLabel } from '../data/ingestionApi'
 
 interface Props {
   source: EvidenceSource | null
@@ -86,7 +87,7 @@ export function Evidence({
             <div className="evidence-meeting-label">
               <Icon name="file" size={14} />
               <span>{formatMeetingDate(source.meeting.date)}</span>
-              <span className="preview-tag">Preview only</span>
+              <span className="preview-tag">{source.meeting.ingestionStatus === 'ready' ? 'Indexed' : 'Transcript preview'}</span>
             </div>
             <h3>{source.meeting.title}</h3>
             <p>{source.meeting.source}</p>
@@ -148,7 +149,7 @@ export function Evidence({
           )}
           <div className="evidence-footer">
             <Icon name="check" size={13} />
-            <span>Text extracted · AI search not connected</span>
+            <span>{ingestionLabel(source.meeting.ingestionStatus)} · Q&A not connected</span>
           </div>
         </>
       ) : (

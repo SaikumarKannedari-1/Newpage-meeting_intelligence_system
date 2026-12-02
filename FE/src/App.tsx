@@ -18,6 +18,8 @@ import {
   type TranscriptUpload,
 } from './data/conversationsApi'
 import type { Citation, EvidenceSource, Identity, Meeting, Message } from './data/types'
+import { applyAttachmentStatus } from './data/ingestionApi'
+import { useTranscriptStatus } from './data/useTranscriptStatus'
 import './App.css'
 
 const mobileQuery = window.matchMedia('(max-width: 1000px)')
@@ -75,13 +77,29 @@ function App() {
   const [historyRetry, setHistoryRetry] = useState(0)
   const activeThread = useRef(initialThread.id)
   const writtenHistory = useRef(new Map<string, HistoryEntry>())
-  const apiSession = useRef(createConversationSession())
+  const apiSession = useRef(createConversationSession(null, initialThread.id))
   const apiSessions = useRef(new Map([[initialThread.id, apiSession.current]]))
   const saveVersion = useRef(0)
   const latestQuestionToSave = useRef('')
   const answerVersion = useRef(0)
   const sourceVersion = useRef(0)
   const isMobile = useSyncExternalStore(subscribeToViewport, isMobileViewport)
+  const backendId = history.find((entry) => entry.id === activeThreadId)?.backendId
+  const indexing = useTranscriptStatus(backendId, meetings.map((meeting) => meeting.id))
+
+  useEffect(() => {
+    if (!indexing.statuses.length) return
+    const statuses = new Map(indexing.statuses.map((item) => [item.id, item]))
+    setMeetings((current) => {
+      const updated = current.map((meeting) => applyAttachmentStatus(meeting, statuses.get(meeting.id)))
+      return updated.some((meeting, index) => meeting !== current[index]) ? updated : current
+    })
+    setSource((current) => {
+      if (!current) return current
+      const meeting = applyAttachmentStatus(current.meeting, statuses.get(current.meeting.id))
+      return meeting === current.meeting ? current : { ...current, meeting }
+    })
+  }, [indexing.statuses])
 
   /** Restore a complete owned thread and discard stale work from the previously visible conversation. */
   const openThread = useCallback((entry: HistoryEntry) => {
@@ -109,7 +127,7 @@ function App() {
     latestQuestionToSave.current = ''
     let session = apiSessions.current.get(entry.id)
     if (!session) {
-      session = createConversationSession(entry.backendId)
+      session = createConversationSession(entry.backendId ?? null, entry.backendId ?? entry.id)
       apiSessions.current.set(entry.id, session)
     }
     apiSession.current = session
@@ -360,10 +378,15 @@ function App() {
       title: file.title,
       date: file.date,
       source: file.filename,
-      searchStatus: 'preview',
+      searchStatus: file.searchStatus,
+      ingestionStatus: file.ingestionStatus,
+      ingestionUpdatedAt: file.ingestionUpdatedAt,
+      ingestionError: file.ingestionError,
       turns: file.turns,
       owner: identity,
       sizeBytes: file.sizeBytes,
+      uploadRequestId: file.uploadRequestId,
+      originalSourceAvailable: file.originalSourceAvailable,
     }))
     setHistory((current) =>
       current.map((entry) =>
@@ -373,8 +396,12 @@ function App() {
     if (activeThread.current !== threadId) return
     meetingStore.restoreMeetings(identity, imported)
     sourceVersion.current++
-    setMeetings((current) => [...current, ...imported])
-    setSelectedIds((current) => [...current, ...imported.map((meeting) => meeting.id)])
+    setMeetings((current) => [
+      ...new Map([...current, ...imported].map((meeting) => [meeting.id, meeting])).values(),
+    ])
+    setSelectedIds((current) => [
+      ...new Set([...current, ...imported.map((meeting) => meeting.id)]),
+    ])
     setUploadOpen(false)
     setSource({ meeting: imported[0], turnId: null })
     setOpenId(imported[0].id)
@@ -489,6 +516,10 @@ function App() {
           onToggleMeeting={toggleMeeting}
           onOpenMeeting={openMeeting}
           onUpload={() => setUploadOpen(true)}
+          indexingError={indexing.error}
+          retryingMeeting={indexing.retrying}
+          onRetryIndexing={(id) => void indexing.retry(id)}
+          onRefreshIndexing={indexing.refresh}
           selectedIds={selectedIds}
           messages={messages}
           draft={draft}
@@ -530,6 +561,10 @@ function App() {
       )}
       {uploadOpen && (
         <UploadDialog
+          sessionId={activeThreadId}
+          existingRequestIds={meetings.flatMap((meeting) =>
+            meeting.uploadRequestId ? [meeting.uploadRequestId] : [],
+          )}
           onClose={() => setUploadOpen(false)}
           onImport={importTranscript}
           existingCount={meetings.length}

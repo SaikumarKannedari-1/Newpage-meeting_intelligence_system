@@ -1,12 +1,14 @@
 export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
-import type { Turn } from './types'
+import type { AttachmentStatus, Turn } from './types'
+import { isAttachmentStatus } from './ingestionApi'
 
 export interface TranscriptUpload {
   file: File
   title: string
   date: string
+  uploadRequestId: string
 }
-export interface ExtractedFile {
+export interface ExtractedFile extends AttachmentStatus {
   id: string
   conversationId: string
   revisionId: string
@@ -17,7 +19,9 @@ export interface ExtractedFile {
   text: string
   turns: Turn[]
   extractionStatus: 'extracted'
-  searchStatus: 'preview'
+  searchStatus: 'preview' | 'indexed'
+  uploadRequestId: string
+  originalSourceAvailable: boolean
 }
 
 /** Post actual File objects and metadata without setting the browser's multipart boundary manually. */
@@ -25,14 +29,22 @@ async function postFiles(
   path: string,
   files: TranscriptUpload[],
   title?: string,
+  sessionid?: string,
 ): Promise<{ id?: string; files: ExtractedFile[] }> {
   const body = new FormData()
   files.forEach((item) => body.append('files', item.file))
   body.append(
     'metadata',
-    JSON.stringify(files.map((item) => ({ title: item.title, date: item.date }))),
+    JSON.stringify(
+      files.map((item) => ({
+        title: item.title,
+        ...(item.date ? { date: item.date } : {}),
+        uploadRequestId: item.uploadRequestId,
+      })),
+    ),
   )
   if (title) body.append('title', title)
+  if (sessionid) body.append('sessionid', sessionid)
   let response: Response
   try {
     response = await fetch(path, { method: 'POST', body, signal: AbortSignal.timeout(60000) })
@@ -67,7 +79,7 @@ function isExtractedFile(value: unknown): value is ExtractedFile {
     Number.isInteger(file.sizeBytes) &&
     file.sizeBytes >= 0 &&
     file.extractionStatus === 'extracted' &&
-    file.searchStatus === 'preview' &&
+    isAttachmentStatus(file) &&
     Array.isArray(file.turns) &&
     file.turns.length > 0 &&
     file.turns.every((turn: unknown) => {
@@ -115,8 +127,11 @@ async function postJson(path: string, body: object): Promise<unknown> {
 }
 
 /** Create a server-side conversation when a user sends the first question in a thread. */
-export async function createConversation(title: string): Promise<SavedConversation> {
-  const data = await postJson('/api/conversations', { title })
+export async function createConversation(
+  title: string,
+  sessionid?: string,
+): Promise<SavedConversation> {
+  const data = await postJson('/api/conversations', { title, ...(sessionid ? { sessionid } : {}) })
   if (!data || typeof data !== 'object' || !('id' in data) || typeof data.id !== 'string') {
     throw new Error('The conversation API returned an invalid response. Retry saving.')
   }
@@ -138,8 +153,9 @@ export async function appendUserMessage(
 }
 
 /** Serialize saves within one thread and retain its server ID across recoverable failures. */
-export function createConversationSession(initialId: string | null = null) {
+export function createConversationSession(initialId: string | null = null, sessionid?: string) {
   let conversationId: string | null = initialId
+  const requestSessionId = initialId || sessionid || crypto.randomUUID()
   let queue: Promise<void> = Promise.resolve()
   return {
     /** Create with files or append a validated batch to this session's existing conversation. */
@@ -149,7 +165,7 @@ export function createConversationSession(initialId: string | null = null) {
       const pending = queue.then(async () => {
         const data = conversationId
           ? await postFiles(`/api/conversations/${encodeURIComponent(conversationId)}/files`, files)
-          : await postFiles('/api/conversations', files, files[0].title)
+          : await postFiles('/api/conversations', files, files[0].title, requestSessionId)
         if (!conversationId) {
           if (typeof data.id !== 'string')
             throw new Error('The upload API returned an invalid conversation ID.')
@@ -169,7 +185,10 @@ export function createConversationSession(initialId: string | null = null) {
     saveMessage(content: string): Promise<string> {
       const pending = queue.then(async () => {
         if (!conversationId) {
-          const conversation = await createConversation(Array.from(content).slice(0, 160).join(''))
+          const conversation = await createConversation(
+            Array.from(content).slice(0, 160).join(''),
+            requestSessionId,
+          )
           conversationId = conversation.id
         }
         await appendUserMessage(conversationId, content)

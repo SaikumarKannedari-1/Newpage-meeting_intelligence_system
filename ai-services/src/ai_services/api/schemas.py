@@ -1,6 +1,8 @@
 """Validate conversation requests without accepting model or provider settings."""
 
-from pydantic import BaseModel, ConfigDict, Field
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class RequestBody(BaseModel):
@@ -13,6 +15,13 @@ class CreateConversation(RequestBody):
     """Allow an optional title when creating an empty conversation."""
 
     title: str = Field(default="New conversation", min_length=1, max_length=160)
+    sessionid: str | None = None
+
+    @field_validator("sessionid")
+    @classmethod
+    def validate_session_id(cls, value: str | None) -> str | None:
+        """Accept a stable client chat UUID so the first upload can be retried before its response arrives."""
+        return str(UUID(value)) if value is not None else None
 
 
 class RenameConversation(RequestBody):

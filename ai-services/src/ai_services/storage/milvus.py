@@ -1,4 +1,4 @@
-"""Manage Zilliz connectivity and conditional collection initialization at service startup."""
+"""Manage Zilliz connectivity, read-only validation, and explicit collection provisioning helpers."""
 
 import logging
 import weakref
@@ -11,6 +11,7 @@ from pymilvus import MilvusClient, MilvusException
 
 from ai_services.config.milvus import MilvusConfigurationError, MilvusSettings
 from ai_services.config.milvus_schema import build_collection_indexes, build_collection_schema
+from ai_services.config.milvus_validation import MilvusSchemaMismatch, collection_issues
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,55 @@ class MilvusConnection:
                 ) from None
             logger.info("Milvus connectivity check passed collections=%s", len(collections))
             return len(collections)
+
+    def validate_collection(self, dimension: int = 1536) -> dict:
+        """Read and compare schema and index metadata without creating or modifying anything."""
+        with self._lock:
+            client = self.get_client()
+            name = self.settings.collection_name
+            try:
+                if not client.has_collection(collection_name=name, timeout=self.settings.timeout):
+                    raise MilvusSchemaMismatch(
+                        [
+                            f"collection {name}: expected present, actual missing; no collection was created"
+                        ]
+                    )
+                description = client.describe_collection(
+                    collection_name=name, timeout=self.settings.timeout
+                )
+                names = client.list_indexes(collection_name=name, timeout=self.settings.timeout)
+                if not isinstance(names, list):
+                    raise MilvusSchemaMismatch(
+                        ["index metadata: expected an index-name list, actual invalid"]
+                    )
+                indexes = [
+                    client.describe_index(
+                        collection_name=name, index_name=index_name, timeout=self.settings.timeout
+                    )
+                    for index_name in names
+                ]
+            except MilvusSchemaMismatch:
+                raise
+            except (MilvusException, RpcError, OSError, ValueError, RuntimeError) as error:
+                logger.error("Milvus metadata read failed error_type=%s", type(error).__name__)
+                self.close()
+                raise MilvusUnavailableError(
+                    "Could not read Zilliz collection metadata. Check read permissions and network access."
+                ) from None
+            issues = collection_issues(description, indexes, dimension)
+            if issues:
+                raise MilvusSchemaMismatch(issues)
+            logger.info(
+                "Milvus collection validation: COMPATIBLE collection=%s dimension=%s",
+                name,
+                dimension,
+            )
+            return {
+                "collection": name,
+                "dimension": dimension,
+                "indexes": len(indexes),
+                "readOnly": True,
+            }
 
     def ensure_collection(self) -> str:
         """Keep existing collections or create transcript fields and indexes with the configured dimension."""
@@ -176,7 +226,7 @@ def init_milvus(app: Flask) -> None:
 
 
 def log_milvus_startup_status(app: Flask) -> None:
-    """Check connectivity and initialize the collection without preventing SQLite-only operation."""
+    """Check connectivity and existing schema without modifying collections or preventing history access."""
     connection = app.extensions["milvus"]
     if not connection.settings.uri or not connection.settings.token.get_secret_value():
         logger.warning(
@@ -191,8 +241,8 @@ def log_milvus_startup_status(app: Flask) -> None:
         return
     logger.info("Milvus startup check: CONNECTED collections=%s", count)
     try:
-        connection.ensure_collection()
-    except (MilvusConfigurationError, MilvusUnavailableError) as error:
+        connection.validate_collection()
+    except (MilvusConfigurationError, MilvusUnavailableError, MilvusSchemaMismatch) as error:
         logger.error(
-            "Milvus collection initialization: UNAVAILABLE. API startup will continue. %s", error
+            "Milvus collection validation: NOT READY. API startup will continue. %s", error
         )

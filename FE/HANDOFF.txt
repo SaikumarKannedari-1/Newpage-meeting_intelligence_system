@@ -33,7 +33,9 @@ Transcript workflow:
   - TXT preview is local. DOCX/VTT/VDT preview calls the non-persisting Flask
     endpoint, so Flask must be running. Preview does not create a conversation.
   - Enter a meeting title/date for each file and confirm. Actual files are sent
-    as multipart form data and extracted text/turns are stored by Flask in SQLite.
+    as multipart form data. Flask stores canonical meeting rows in SQLite,
+    original bytes under source_key, and extracted text/turns in JSON previews.
+    Meeting dates are optional and missing dates remain unknown.
     Invalid batches save no partial attachments. Failed requests retain previews.
   - Uploaded file cards appear inside the conversation. They support title/date/
     filename search, selection for questions, and opening full transcript evidence.
@@ -73,8 +75,25 @@ Code and API connection:
       POST /api/conversations/{id}/files
       GET  /api/conversations/{id}/files
       GET  /api/conversations/{id}/files/{file_id}
-  - ai-services storage uses conversation_files linked to legacy conversations.
-    The standalone singular conversation table remains outside route integration.
+  - ai-services now uses exactly meeting and conversation from meeting_schema.sql.
+    A chat ID is its sessionid; empty chat metadata lives in private JSON manifests.
+    Uploads create pending meetings and zero placeholder exchanges. Real questions
+    insert conversation rows. Extracted previews are referenced by source_key.
+    The fixed backend tenant scopes access; View as remains a UI-only simulation.
+    Stop Flask and run the documented backup-first migrate_sqlite_schema.py command
+    before restarting against an old database. The local database was migrated
+    after approval on 2026-12-02, preserving 4 chats, 7 messages, and 1 transcript.
+    The original SQLite backup, restarted Flask log, and service PID file are
+    under ai-services/instance/. Step 2 now preserves new original files, stages
+    them before a short SQLite write transaction, and resolves upload request IDs
+    before charging attachment limits. Identical retries return the existing
+    meeting/current status; changed content or metadata returns 409.
+    Original files missing from legacy records are not fabricated.
+    The ingestion worker is still an upcoming step; pending is not yet processing.
+  - src/data/uploadDrafts.ts stores selected File objects, previews, metadata, and
+    uploadRequestIds per chat before sending HTTP. Refresh/reopening recovers an
+    unconfirmed upload with the same IDs. New chats send their UUID as sessionid
+    before any chat message exists. File cards are deduplicated by meeting ID.
   - Vite forwards /api to http://127.0.0.1:5000. API_PROXY_TARGET can override it in
     FE/.env or FE/.env.local. Restart Vite after changes. Provider keys stay outside
     the browser. Restart Flask after backend changes.
@@ -83,6 +102,8 @@ Code and API connection:
 
 Verification includes:
   - Actual TXT, DOCX, VTT, and VDT multipart preview/upload and stable turn IDs.
+  - Lost accepted-upload responses, refresh recovery, unchanged session/request IDs,
+    and no duplicate meetings or placeholder chat exchanges.
   - Corrupt DOCX, invalid cue times, line-level TXT/VTT errors, limits, failed
     requests, and retry recovery.
   - Empty first launch; no seeded files or canned answers.
@@ -93,3 +114,33 @@ Verification includes:
     multiline composer, long transcript pagination, and automated WCAG A/AA checks.
 
 The submission README and engineering rationale remain yours to write.
+Step 3 ingestion preflight:
+- Confirmed new uploads require read-only backend configuration/schema checks.
+- A 503 ingestion_not_ready response shows its actionable message in the upload
+  dialog and preserves the selected files and upload request IDs for retry.
+- Browser tests use an explicit test-only provider adapter; SQLite and HTTP
+  persistence remain real. No production environment flag bypasses validation.
+
+Step 4 section-aware preparation:
+- TXT previews and uploads accept optional Markdown section headings, preserve
+  physical line positions and keep same-timestamp turns distinct.
+- Existing DOCX/VTT/VDT support remains. Preparation uses the stored original,
+  local PII masking and section-aware chunks; uploads still remain pending until
+  the later worker/indexing steps. There are no embedding calls in this step.
+- sections.spec.ts verifies heading upload and evidence viewing at laptop/mobile widths.
+
+Step 6 automatic ingestion:
+- From ai-services/, run .venv/bin/python scripts/run_backend.py to start both
+  Flask and one ingestion worker. Stop older separate processes first. Ctrl+C
+  stops both supervised processes; React remains npm run dev from FE/.
+- Each attachment shows backend pending/indexing/ready/failed status; ready means
+  transcript indexed. AI Q&A and retrieval are still separate work.
+- GET /api/conversations/:session/files/status is polled while jobs are active.
+  POST /api/conversations/:session/files/:meeting/retry requeues a failed source
+  without uploading it again. Service outages remain distinct from job failures.
+- Poll/retry responses remain scoped when switching threads or simulated identity.
+  Drafts, inclusion selection and transcript evidence remain available throughout.
+- ingestion.spec.ts runs normal upload, worker verification, retry, status outage,
+  refresh and late-response flows on laptop/mobile using provider doubles only.
+- Browser test server owns a synthetic worker; production Flask never starts one.
+  View as remains UI simulation; production authorization must be enforced by the backend.

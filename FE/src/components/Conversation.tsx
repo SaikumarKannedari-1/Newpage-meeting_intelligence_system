@@ -11,6 +11,10 @@ interface Props {
   onToggleMeeting: (id: string) => void
   onOpenMeeting: (meeting: Meeting) => void
   onUpload: () => void
+  indexingError: string
+  retryingMeeting: string | null
+  onRetryIndexing: (id: string) => void
+  onRefreshIndexing: () => void
   meetings: Meeting[]
   selectedIds: string[]
   messages: Message[]
@@ -31,6 +35,10 @@ export function Conversation({
   onToggleMeeting,
   onOpenMeeting,
   onUpload,
+  indexingError,
+  retryingMeeting,
+  onRetryIndexing,
+  onRefreshIndexing,
   meetings,
   selectedIds,
   messages,
@@ -80,6 +88,10 @@ export function Conversation({
             openId={openId}
             onToggle={onToggleMeeting}
             onOpen={onOpenMeeting}
+            indexingError={indexingError}
+            retryingMeeting={retryingMeeting}
+            onRetryIndexing={onRetryIndexing}
+            onRefreshIndexing={onRefreshIndexing}
           />
           {!messages.length && (
             <div className="conversation-empty">

@@ -26,13 +26,15 @@ export default defineConfig({
   webServer: [
     {
       command:
-        '.venv/bin/python -m flask --app ai_services.app:create_app run --host 127.0.0.1 --port 5051',
+        '.venv/bin/python -m flask --app tests.browser_app:create_browser_app run --host 127.0.0.1 --port 5051',
       cwd: '../ai-services',
       env: {
-        PYTHONPATH: 'src',
+        PYTHONPATH: 'src:.',
         DATABASE_URL: `sqlite:///${testDatabase}`,
         LOG_LEVEL: 'WARNING',
         LOG_COLORS: 'false',
+        MILVUS_CHECK_ON_STARTUP: 'false',
+        BROWSER_INGESTION_WORKER: 'true',
       },
       url: 'http://127.0.0.1:5051/api/conversations',
       reuseExistingServer: false,

@@ -1,7 +1,8 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_FILES, previewTranscript } from '../data/transcript'
 import type { TranscriptUpload } from '../data/conversationsApi'
 import type { Turn } from '../data/types'
+import { clearUploadDraft, readUploadDraft, saveUploadDraft } from '../data/uploadDrafts'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 
@@ -16,11 +17,15 @@ export function UploadDialog({
   onImport,
   existingCount,
   existingBytes,
+  sessionId,
+  existingRequestIds,
 }: {
   onClose: () => void
   onImport: (files: TranscriptUpload[]) => Promise<void>
   existingCount: number
   existingBytes: number
+  sessionId: string
+  existingRequestIds: string[]
 }) {
   const input = useRef<HTMLInputElement>(null)
   const [error, setError] = useState('')
@@ -28,7 +33,30 @@ export function UploadDialog({
   const [submitting, setSubmitting] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [previews, setPreviews] = useState<Preview[]>([])
-  const selectedBytes = previews.reduce((sum, item) => sum + item.file.size, 0)
+  const [restoring, setRestoring] = useState(true)
+  const [recovered, setRecovered] = useState(false)
+  const newPreviews = previews.filter((item) => !existingRequestIds.includes(item.uploadRequestId))
+  const selectedBytes = newPreviews.reduce((sum, item) => sum + item.file.size, 0)
+
+  useEffect(() => {
+    let cancelled = false
+    readUploadDraft(sessionId)
+      .then((saved) => {
+        if (cancelled) return
+        setPreviews(saved.map((item) => ({ ...item, id: item.uploadRequestId })))
+        setRecovered(saved.length > 0)
+      })
+      .catch((reason) => {
+        if (!cancelled)
+          setError(reason instanceof Error ? reason.message : 'Upload recovery is unavailable.')
+      })
+      .finally(() => {
+        if (!cancelled) setRestoring(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId])
 
   /** Reject an entire invalid selection and preserve previously reviewed files for correction. */
   async function preview(selection: FileList | null) {
@@ -36,7 +64,7 @@ export function UploadDialog({
     if (!selection?.length || busy || submitting) return
     setError('')
     const files = Array.from(selection)
-    if (existingCount + previews.length + files.length > MAX_TRANSCRIPT_FILES) {
+    if (existingCount + newPreviews.length + files.length > MAX_TRANSCRIPT_FILES) {
       setError(
         `A conversation allows 10 files. ${existingCount} already attached; choose fewer files.`,
       )
@@ -58,8 +86,10 @@ export function UploadDialog({
       const batch: Preview[] = []
       for (const file of files) {
         try {
+          const uploadRequestId = crypto.randomUUID()
           batch.push({
-            id: crypto.randomUUID(),
+            id: uploadRequestId,
+            uploadRequestId,
             file,
             title: file.name.replace(/\.(txt|docx|vtt|vdt)$/i, '').replace(/[_-]+/g, ' '),
             date: '',
@@ -82,17 +112,22 @@ export function UploadDialog({
 
   /** Upload one atomic batch and preserve its previews if the API rejects extraction or storage. */
   async function confirm() {
-    if (
-      !previews.length ||
-      busy ||
-      submitting ||
-      previews.some((item) => !item.title.trim() || !item.date)
-    )
+    if (!previews.length || busy || submitting || previews.some((item) => !item.title.trim()))
       return
     setError('')
     setSubmitting(true)
     try {
-      await onImport(previews.map(({ file, title, date }) => ({ file, title: title.trim(), date })))
+      await saveUploadDraft(sessionId, previews)
+      await onImport(
+        previews.map(({ file, title, date, uploadRequestId }) => ({
+          file,
+          title: title.trim(),
+          date,
+          uploadRequestId,
+        })),
+      )
+      // A failed cleanup leaves safe, idempotent retry details rather than reporting an accepted upload as failed.
+      await clearUploadDraft(sessionId).catch(() => undefined)
     } catch (reason) {
       setError(
         reason instanceof Error
@@ -110,6 +145,13 @@ export function UploadDialog({
     )
   }
 
+  if (restoring)
+    return (
+      <Modal title="Upload transcript" onClose={onClose} className="upload-modal">
+        <p role="status">Restoring upload selection…</p>
+      </Modal>
+    )
+
   return (
     <Modal
       title="Upload transcript"
@@ -121,6 +163,11 @@ export function UploadDialog({
         Attach up to 10 TXT, DOCX, or VTT files, with a maximum of 15 MB total per conversation.
         Preview the extracted turns before uploading.
       </p>
+      {recovered && (
+        <p className="muted" role="status">
+          Recovered your previous selection. Retrying reuses the same upload request IDs.
+        </p>
+      )}
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -142,13 +189,15 @@ export function UploadDialog({
           <Icon name="upload" size={24} />
           <strong>Drop TXT, DOCX, or VTT transcripts here</strong>
           <span>
-            {existingCount + previews.length} / 10 files ·{' '}
+            {existingCount + newPreviews.length} / 10 files ·{' '}
             {((existingBytes + selectedBytes) / (1024 * 1024)).toFixed(2)} / 15 MB
           </span>
           <button
             type="button"
             className="secondary-button"
-            disabled={busy || submitting || existingCount + previews.length >= MAX_TRANSCRIPT_FILES}
+            disabled={
+              busy || submitting || existingCount + newPreviews.length >= MAX_TRANSCRIPT_FILES
+            }
             onClick={() => input.current?.click()}
           >
             {busy ? 'Reading files…' : previews.length ? 'Add more files' : 'Choose files'}
@@ -170,6 +219,7 @@ export function UploadDialog({
           <p>
             TXT: use MM:SS or HH:MM:SS, followed by a speaker label and text. Teams exports are
             parsed automatically. A .vdt file is accepted only if it contains WebVTT captions.
+            {' '}TXT transcripts may include section headings such as ## Launch readiness.
           </p>
         </div>
         {error && (
@@ -212,7 +262,6 @@ export function UploadDialog({
               <label>
                 {previews.length === 1 ? 'Meeting date' : `Meeting date for ${item.file.name}`}
                 <input
-                  required
                   type="date"
                   value={item.date}
                   disabled={submitting}
@@ -239,8 +288,9 @@ export function UploadDialog({
         <div className="upload-disclaimer">
           <Icon name="file" size={16} />
           <p>
-            Files are extracted and saved to this conversation. AI search and answers for uploaded
-            transcripts are not enabled yet.
+            Original files are saved to this conversation. Meeting date is optional. AI search and
+            answers for uploaded transcripts are not enabled yet. Indexing starts after attaching;
+            each file card shows its progress.
           </p>
         </div>
         <div className="modal-actions">

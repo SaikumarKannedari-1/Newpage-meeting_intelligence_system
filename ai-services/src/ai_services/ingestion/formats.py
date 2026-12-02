@@ -9,6 +9,8 @@ from zlib import error as DecompressionError
 
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 
+from ai_services.ingestion.sections import heading_title
+
 MAX_EXTRACTED_BYTES = 15 * 1024 * 1024
 WORD_NAMESPACE = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 CUE_TIME = r"(?:\d{2,}:)?\d{2}:\d{2}\.\d{3}"
@@ -55,7 +57,7 @@ def timestamp(value: str, filename: str, location: str) -> str:
 
 
 def vtt_turns(text: str, file_id: str, filename: str) -> list[dict]:
-    """Parse WebVTT cue timing, voice labels, multiline captions, and duplicate timestamps."""
+    """Parse WebVTT turns with original cue times, source lines, and distinct voice identities."""
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     if not lines or not re.fullmatch(r"WEBVTT(?:[ \t].*)?", lines[0].strip()):
         raise BadRequest(
@@ -111,6 +113,9 @@ def vtt_turns(text: str, file_id: str, filename: str) -> list[dict]:
                     "timestamp": cue_start,
                     "speaker": speaker,
                     "text": words,
+                    "lineNumber": line_number,
+                    "endLineNumber": start + len(block),
+                    "originalTimestamp": match[1],
                 }
             )
     if not turns:
@@ -175,10 +180,11 @@ def docx_text(content: bytes, filename: str) -> str:
 
 
 def docx_turns(text: str, file_id: str, filename: str) -> list[dict]:
-    """Group Teams speaker/time paragraphs with their following spoken paragraphs."""
+    """Group Teams paragraphs with source spans and explicit Markdown section boundaries."""
     turns = []
     current = None
     spoken_parts = []
+    section = None
 
     def finish_turn(location: str) -> None:
         """Join spoken paragraphs once so long turns do not cause quadratic string copying."""
@@ -191,9 +197,17 @@ def docx_turns(text: str, file_id: str, filename: str) -> list[dict]:
     lines = text.splitlines()
     index = 0
     while index < len(lines):
+        source_line = index + 1
         line = lines[index].strip()
         index += 1
         if not line:
+            continue
+        title = heading_title(line)
+        if title:
+            finish_turn(f"paragraph line {source_line}")
+            current = None
+            spoken_parts = []
+            section = {"title": title, "line": source_line}
             continue
         inline = INLINE_TURN.fullmatch(line)
         header = DOCX_HEADER.fullmatch(line)
@@ -213,6 +227,10 @@ def docx_turns(text: str, file_id: str, filename: str) -> list[dict]:
                 "timestamp": timestamp(value, filename, f"paragraph line {index}"),
                 "speaker": inline[2].strip() if inline else header[1].strip(),
                 "text": inline[3].strip() if inline else "",
+                "lineNumber": source_line,
+                "endLineNumber": index,
+                "originalTimestamp": value,
+                **({"section": section} if section else {}),
             }
             turns.append(current)
             spoken_parts = [current["text"]] if current["text"] else []
@@ -220,6 +238,7 @@ def docx_turns(text: str, file_id: str, filename: str) -> list[dict]:
             continue
         elif current:
             spoken_parts.append(line)
+            current["endLineNumber"] = index
         # Teams adds meeting title/date before the first timed speaker paragraph.
     if not turns:
         raise BadRequest(

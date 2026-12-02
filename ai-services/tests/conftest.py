@@ -5,6 +5,18 @@ import socket
 import pytest
 
 from ai_services.app import create_app
+from tests.fakes import ReadyPreflight
+
+
+@pytest.fixture(autouse=True)
+def offline_preflight(monkeypatch):
+    """Inject provider checks for existing route tests; preflight tests instantiate the real service."""
+
+    def build_fake(config, milvus):
+        """Supply a test-owned dependency adapter without production environment switches."""
+        return ReadyPreflight()
+
+    monkeypatch.setattr("ai_services.app.build_ingestion_preflight", build_fake)
 
 
 @pytest.fixture

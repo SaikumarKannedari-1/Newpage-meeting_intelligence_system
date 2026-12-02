@@ -71,7 +71,7 @@ test('uploaded text stays literal and duplicate timestamps have distinct IDs', a
     '<script>alert("plain text")</script>',
   )
   expect(new Set(created.files[0].turns.map((turn: { id: string }) => turn.id)).size).toBe(2)
-  await expect(page.locator('.evidence-content')).toContainText('AI search not connected')
+  await expect(page.locator('.evidence-content')).toContainText('Q&A not connected')
 })
 
 test('switching browser identity clears uploaded evidence, questions, and draft', async ({

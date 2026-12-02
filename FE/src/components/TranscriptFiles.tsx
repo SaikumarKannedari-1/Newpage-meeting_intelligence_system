@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { formatMeetingDate } from '../data/dates'
 import type { Meeting } from '../data/types'
 import { Icon } from './Icon'
+import { ingestionLabel } from '../data/ingestionApi'
 
 interface Props {
   meetings: Meeting[]
@@ -10,6 +11,10 @@ interface Props {
   threadId: string
   onToggle: (id: string) => void
   onOpen: (meeting: Meeting) => void
+  indexingError: string
+  retryingMeeting: string | null
+  onRetryIndexing: (id: string) => void
+  onRefreshIndexing: () => void
 }
 
 /** Keep transcript attachments and question inclusion inside their conversation. */
@@ -20,6 +25,10 @@ export function TranscriptFiles({
   threadId,
   onToggle,
   onOpen,
+  indexingError,
+  retryingMeeting,
+  onRetryIndexing,
+  onRefreshIndexing,
 }: Props) {
   const [expanded, setExpanded] = useState(false)
   const [search, setSearch] = useState('')
@@ -82,6 +91,10 @@ export function TranscriptFiles({
           <p className="attachments-help">
             Checked transcripts are included in your question. Open a file to inspect its evidence.
           </p>
+          {indexingError && <div className="indexing-service-error" role="alert">
+            <p>{indexingError}</p>
+            <button className="text-button" onClick={onRefreshIndexing}>Refresh indexing status</button>
+          </div>}
           <div className="attachment-grid">
             {visible.map((meeting) => (
               <article
@@ -107,9 +120,19 @@ export function TranscriptFiles({
                   <span className="attachment-copy">
                     <strong>{meeting.title}</strong>
                     <span>{meeting.source}</span>
-                    <small>{meeting.turns.length} turns · Preview only</small>
+                    <small>{meeting.turns.length} turns</small>
                   </span>
                 </button>
+                <div className={`attachment-state ${meeting.ingestionStatus ?? 'pending'}`}>
+                  <span role="status">{ingestionLabel(meeting.ingestionStatus)}</span>
+                  {meeting.ingestionStatus === 'failed' && <>
+                    <p>{meeting.ingestionError?.message ?? 'Transcript indexing failed. Retry this transcript.'}</p>
+                    <button className="text-button" disabled={retryingMeeting !== null} onClick={() => onRetryIndexing(meeting.id)}
+                      aria-label={`Retry indexing ${meeting.title}`}>
+                      {retryingMeeting === meeting.id ? 'Queuing retry…' : 'Retry indexing'}
+                    </button>
+                  </>}
+                </div>
               </article>
             ))}
           </div>

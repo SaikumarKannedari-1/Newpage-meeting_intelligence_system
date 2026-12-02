@@ -1,4 +1,4 @@
-"""Verify the standalone conversation DDL without importing or connecting API routes."""
+"""Verify conversation constraints in the canonical meeting schema without connecting API routes."""
 
 import re
 import sqlite3
@@ -6,11 +6,11 @@ from pathlib import Path
 
 import pytest
 
-SCHEMA_PATH = Path(__file__).resolve().parents[2] / "sql" / "001_create_conversation.sql"
-REQUIRED_VALUES = ("row-1", "session-1", "tenant-1", "entity-1", "user-1", "user-1")
+SCHEMA_PATH = Path(__file__).resolve().parents[2] / "sql" / "meeting_schema.sql"
+REQUIRED_VALUES = ("row-1", "session-1", "tenant-1", "user-1", "user-1")
 INSERT_REQUIRED = (
-    "INSERT INTO conversation (id, sessionid, tenantid, entityid, created_by, updated_by) "
-    "VALUES (?, ?, ?, ?, ?, ?)"
+    "INSERT INTO conversation (id, sessionid, tenantid, created_by, updated_by) "
+    "VALUES (?, ?, ?, ?, ?)"
 )
 
 
@@ -27,7 +27,7 @@ def test_defaults_and_optional_fields(database):
     """Verify optional values stay null and insert defaults use active data and UTC time."""
     database.execute(INSERT_REQUIRED, REQUIRED_VALUES)
     row = database.execute(
-        "SELECT metadata, output, created_date, updated_date, is_active_data FROM conversation"
+        "SELECT input, output, created_date, updated_date, is_active_data FROM conversation"
     ).fetchone()
     assert row[:2] == (None, None)
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", row[2])
@@ -35,19 +35,15 @@ def test_defaults_and_optional_fields(database):
     assert row[4] == 1
 
 
-@pytest.mark.parametrize("metadata", [None, "{}", "[]", '"hello"', "123"])
-def test_valid_json_metadata(database, metadata):
-    """Accept null and any valid JSON value without narrowing the supplied CHECK constraint."""
+@pytest.mark.parametrize("content", [None, "Plain question", '{"literal":true}', "<p>Text</p>"])
+def test_input_and_output_store_literal_text(database, content):
+    """Preserve nullable question and answer text without applying removed metadata constraints."""
     database.execute(INSERT_REQUIRED, REQUIRED_VALUES)
-    database.execute("UPDATE conversation SET metadata = ?", (metadata,))
-    assert database.execute("SELECT metadata FROM conversation").fetchone()[0] == metadata
-
-
-def test_invalid_json_is_rejected(database):
-    """Reject malformed JSON metadata at the database boundary."""
-    database.execute(INSERT_REQUIRED, REQUIRED_VALUES)
-    with pytest.raises(sqlite3.IntegrityError, match="CHECK constraint failed"):
-        database.execute("UPDATE conversation SET metadata = ?", ("{broken",))
+    database.execute("UPDATE conversation SET input = ?, output = ?", (content, content))
+    assert database.execute("SELECT input, output FROM conversation").fetchone() == (
+        content,
+        content,
+    )
 
 
 @pytest.mark.parametrize("value", [0, 1])
@@ -66,7 +62,7 @@ def test_invalid_active_flags_are_rejected(database, value):
         database.execute("UPDATE conversation SET is_active_data = ?", (value,))
 
 
-@pytest.mark.parametrize("position", range(6))
+@pytest.mark.parametrize("position", range(5))
 def test_required_columns_reject_null(database, position):
     """Require IDs and audit users on every conversation row."""
     values = list(REQUIRED_VALUES)
