@@ -1,0 +1,12 @@
+## Status
+[00:04] Sarah: Quick status check. What is the latest on the release?
+[00:12] Michael: The release candidate is ready, but the payment provider certification slipped. They now expect approval next Monday.
+[00:35] Sarah: Then Friday is off. We are moving the launch to Tuesday, March 18.
+[00:50] Elena: Regression testing is done except the payment flows, which need the provider's sandbox. I'll finish those on Monday.
+## Updated owners and deadlines
+[01:15] Michael: I'll move the rollout checklist deadline to Monday noon and add a rollback step.
+[01:35] Tom: The help-center article is published. I'll add the payment screenshots once approval is in.
+[01:55] Sarah: I'll postpone the customer announcement to Tuesday at 9 a.m. and send a short delay notice to our beta users today.
+## Next steps
+[02:20] Elena: If approval slips beyond Monday, we should not launch on Tuesday.
+[02:40] Sarah: Agreed. In that case I'll call a go or no-go meeting for Monday afternoon.

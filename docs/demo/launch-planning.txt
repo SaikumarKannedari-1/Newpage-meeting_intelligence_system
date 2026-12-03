@@ -1,0 +1,15 @@
+## Launch date
+[00:05] Sarah: Let's lock the launch date for the mobile checkout feature. Engineering, how do we look?
+[00:21] Michael: Development is on track. I can have the release candidate ready by Wednesday, so a Friday launch is realistic.
+[00:40] Sarah: Then we agree to launch on Friday, March 14.
+[00:52] Elena: Fine by me, as long as QA gets the release candidate by Wednesday morning.
+## Owners and deadlines
+[01:10] Michael: I'll own the rollout checklist and finish it by Thursday noon.
+[01:28] Elena: I'll own regression testing and sign off by Thursday evening.
+[01:45] Tom: I'll deliver the final checkout screens and the help-center article by Tuesday.
+[02:05] Sarah: I'll send the customer announcement email on launch day at 9 a.m.
+## Risks and budget
+[02:30] Michael: The main risk is the payment provider's certification. We are still waiting for their approval.
+[02:50] Sarah: If approval is late, we delay the launch. Nobody wants to ship without it.
+[03:10] Elena: The extra test devices cost 1,200 dollars, and that spend is already approved.
+[03:30] Sarah: Good. Let's meet again on Wednesday for a status check.
