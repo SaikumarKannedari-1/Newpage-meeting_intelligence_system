@@ -18,6 +18,34 @@ below first. If you already started Flask and the worker separately, stop both
 with Ctrl+C in their terminals before switching to this command. Keep React's
 `npm run dev` in its frontend terminal.
 
+### Serving with uvicorn
+
+The same backend can be served like any ASGI app, from `ai-services/`:
+
+```bash
+.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 5000
+```
+
+This starts the Flask API (bridged to ASGI with `a2wsgi` and served from a thread pool) **and** the
+ingestion worker, which runs as a child process owned by the server: it starts with the server and
+is stopped with SIGTERM when the server stops (the worker finishes its current job, up to
+`BACKEND_SHUTDOWN_TIMEOUT` seconds, then is force-killed and recovered on the next start).
+`ai_services.main:app` is the real application (`--app-dir src`); `app.main` is a thin shim so the
+short form works with no extra flags.
+
+Notes:
+
+- **One worker at a time.** The worker holds a single lock, so use the default of one uvicorn process.
+  With `--workers N` every process tries to start a worker; the extras log
+  `backend.worker_not_running` and the API keeps serving. For a separate worker, set
+  `INGESTION_WORKER_EMBEDDED=false` and run `flask --app ai_services.app:create_app ingestion-worker`.
+- **A dead worker is logged, not fatal.** If the child exits, the API keeps serving and the log shows
+  `backend.worker_exited` (or `backend.worker_not_running` within 30 s of starting, which usually
+  means another worker holds the lock). New uploads stay pending until a worker runs.
+- `--reload` works: each reload stops and restarts the worker with the server.
+- `scripts/run_backend.py` is unchanged and remains the supervised alternative.
+- The API has no authentication. `--host 0.0.0.0` exposes it to your network.
+
 To install dependencies in a fresh environment:
 
 ```bash
@@ -757,6 +785,8 @@ question through retrieval, model calls, review and storage. Q&A events:
 | `qa.citations_repaired` | A citation's IDs were wrong but its quote appeared in exactly one retrieved turn, so it was pointed there (`chunk_ids_fixed`, `turn_ids_fixed`). The quote must still match verbatim. |
 | `qa.partial_answer verified=N omitted=M reasons=...` | Some claims failed verification and were left out; the rest were returned. `omitted` is also in the answer JSON so the UI can say so. |
 | `qa.auto_retry reason=... next_attempt=N` | A verification check rejected the answer for a reason a second attempt often fixes, so the whole question was run again (see `QA_AUTO_RETRIES`). |
+| `qa.guardrail stage=input\|output mode=... decision=allow\|block\|would_block\|error rail=... reason=...` | One guardrail check. Codes and timings only; never question or answer text. See `docs/guardrails.md`. |
+| `qa.request_declined stage=... rail=... reason=...` | Enforcement declined the request. This is a stored answer with status `declined`, not a failure, and it is never retried. |
 | `qa.request_replayed` | An idempotent retry returned the stored answer without model calls. |
 
 The model is shown short references (`C3` for a chunk, `C3.T2` for a turn) instead of 64-character

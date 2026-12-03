@@ -15,6 +15,16 @@ def offline_langfuse(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def guardrails_off(monkeypatch):
+    """Keep tests independent of GUARDRAILS_MODE in a developer's .env, which create_app loads.
+
+    Without this, enabling guardrails locally would make every Q&A test build a real engine.
+    Dedicated tests turn guardrails on explicitly through the app config or their own environment.
+    """
+    monkeypatch.setenv("GUARDRAILS_MODE", "off")
+
+
+@pytest.fixture(autouse=True)
 def offline_preflight(monkeypatch):
     """Inject provider checks for existing route tests; preflight tests instantiate the real service."""
 

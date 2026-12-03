@@ -76,6 +76,13 @@ def create_app(config: dict | None = None) -> Flask:
                 ("QA_TIMEOUT_SECONDS", 120),
                 ("QA_MAX_CONTEXT_TOKENS", 24000),
                 ("QA_MAX_OUTPUT_TOKENS", 1500),
+                ("QA_AUTO_RETRIES", 1),
+                ("GUARDRAILS_MODE", "off"),
+                ("GUARDRAILS_ON_ERROR", "open"),
+                ("GUARDRAILS_TIMEOUT_SECONDS", 10),
+                ("GUARDRAILS_CONFIG_PATH", "config/guardrails"),
+                ("INGESTION_WORKER_EMBEDDED", "true"),
+                ("BACKEND_SHUTDOWN_TIMEOUT", 60),
             )
         },
         OPENAI_EMBEDDING_MODEL=os.environ.get("OPENAI_EMBEDDING_MODEL") or "text-embedding-3-small",

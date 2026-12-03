@@ -5,6 +5,13 @@ from time import perf_counter
 
 from werkzeug.exceptions import Conflict, HTTPException
 
+from ai_services.config.guardrails import GuardrailSettings
+from ai_services.guardrails.rails import (
+    GuardrailDeclined,
+    GuardrailRunner,
+    build_guard,
+    declined_answer,
+)
 from ai_services.observability.context import bound_log_fields
 from ai_services.observability.context import request_id as http_request_id
 from ai_services.observability.qa_tracing import annotate, observation, record_failure
@@ -52,6 +59,7 @@ class QAService:
         evidence_factory=MeetingEvidence,
         validator=validate_answer,
         telemetry=None,
+        guard=None,
     ):
         """Inject external boundaries for tests without browser-controlled demo or provider switches."""
         self.store, self.milvus, self.config = store, milvus, config
@@ -62,6 +70,17 @@ class QAService:
         )
         self.exchanges = QAExchanges(store)
         self.telemetry = telemetry
+        self._guard_override, self._guardrails_runner = guard, None
+
+    def _guardrails(self) -> GuardrailRunner:
+        """Build the guardrail runner on first use so a bad setting cannot break app startup."""
+        if self._guardrails_runner is None:
+            settings = GuardrailSettings.from_config(self.config)
+            guard = (
+                self._guard_override if self._guard_override is not None else build_guard(settings)
+            )
+            self._guardrails_runner = GuardrailRunner(guard, settings)
+        return self._guardrails_runner
 
     def ask(
         self, session_id: str, request_id: str, question: str, meeting_ids: list[str]
@@ -106,6 +125,12 @@ class QAService:
                     evidence = self.evidence_factory(self.store, self.milvus, self.config, scope)
                     budget = RequestBudget(agent.settings.timeout, clock=agent.clock)
                     evidence.budget = budget
+                    guardrails = self._guardrails()
+                    # One input check per question (not per retry), and no work at all when off.
+                    if attempt == 1 and guardrails.settings.mode != "off":
+                        guardrails.check_input(
+                            evidence.protect_query(question, scope.meeting_ids[0])
+                        )
                     draft = agent.ask(
                         question,
                         evidence,
@@ -113,6 +138,8 @@ class QAService:
                         history=self.exchanges.history(scope, request_id),
                         reserve_review=True,
                     )
+                    # Draft text is still protected here: speaker names are restored only later.
+                    guardrails.check_output("\n".join(claim.text for claim in draft.claims))
                     answer = self.validator(draft, evidence, agent, budget)
                     self.exchanges.finish(scope, request_id, claimed["attempt"], answer=answer)
                     annotate(
@@ -128,6 +155,20 @@ class QAService:
                         len(answer["claims"]),
                         answer.get("status", "-"),
                         answer.get("omitted", 0),
+                        attempt,
+                        (perf_counter() - started) * 1000,
+                        usage_summary([*used, agent]),
+                    )
+                    return answer, False
+                except GuardrailDeclined as declined:
+                    answer = declined_answer(declined.message)
+                    self.exchanges.finish(scope, request_id, claimed["attempt"], answer=answer)
+                    annotate(claims=1, replayed=False, answer_status="declined")
+                    logger.info(
+                        "qa.request_declined stage=%s rail=%s reason=%s attempts=%s duration_ms=%.0f %s",
+                        declined.stage,
+                        declined.decision.rail,
+                        declined.decision.reason,
                         attempt,
                         (perf_counter() - started) * 1000,
                         usage_summary([*used, agent]),

@@ -252,16 +252,19 @@ def validate_answer(draft, evidence, agent, budget) -> dict:
     evidence.require_available()
     issued = evidence.issued_chunks()
     rendered, review_items, positions, rejections = [], [], [], []
-    submitted_evidence = 0
+    submitted_evidence, shown_limitations = 0, set()
     for claim_number, claim in enumerate(draft.claims):
         if claim.kind == "limitation":
-            rendered.append(
-                {
-                    "text": LIMITATIONS[claim.missing_detail] + LIMITATION_ADVICE,
-                    "citations": [],
-                    "unresolved": True,
-                }
-            )
+            # The wording is fixed per detail, so a repeated limitation adds nothing but noise.
+            if claim.missing_detail not in shown_limitations:
+                shown_limitations.add(claim.missing_detail)
+                rendered.append(
+                    {
+                        "text": LIMITATIONS[claim.missing_detail],
+                        "citations": [],
+                        "unresolved": True,
+                    }
+                )
             continue
         submitted_evidence += 1
         try:
@@ -394,6 +397,9 @@ def validate_answer(draft, evidence, agent, budget) -> dict:
             omitted,
             ",".join(sorted({getattr(error, "reason", "-") for error in rejections})),
         )
+    limitations = [item for item in rendered if item["unresolved"]]
+    if limitations:
+        limitations[-1]["text"] += LIMITATION_ADVICE  # the advice appears once, after the last one
     evidence.require_available()
     answer = {
         "status": "answered" if verified else "insufficient_evidence",

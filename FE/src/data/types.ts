@@ -52,7 +52,7 @@ export interface Claim {
 }
 
 export interface Answer {
-  status?: 'answered' | 'insufficient_evidence'
+  status?: 'answered' | 'insufficient_evidence' | 'declined'
   claims: Claim[]
   limited?: boolean
   /** Points the server could not verify against the transcript and therefore left out. */

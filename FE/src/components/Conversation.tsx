@@ -112,7 +112,13 @@ export function Conversation({
                   <strong>{message.role === 'user' ? 'You' : 'Meeting Intelligence'}</strong>
                   {message.role === 'assistant' && (
                     <span className="answer-label">
-                      {message.failed ? "Couldn't answer" : message.answer?.status === 'insufficient_evidence' ? "Couldn't confirm" : 'Meeting answer'}
+                      {message.failed
+                        ? "Couldn't answer"
+                        : message.answer?.status === 'declined'
+                          ? "Can't help with that"
+                          : message.answer?.status === 'insufficient_evidence'
+                            ? "Couldn't confirm"
+                            : 'Meeting answer'}
                     </span>
                   )}
                 </div>

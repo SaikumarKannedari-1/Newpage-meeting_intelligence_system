@@ -165,7 +165,7 @@ function isAnswer(value: unknown): value is Answer {
   if (!value || typeof value !== 'object') return false
   const answer = value as Record<string, unknown>
   return (
-    ['answered', 'insufficient_evidence'].includes(String(answer.status)) &&
+    ['answered', 'insufficient_evidence', 'declined'].includes(String(answer.status)) &&
     typeof answer.limited === 'boolean' &&
     (answer.omitted === undefined || (Number.isInteger(answer.omitted) && (answer.omitted as number) > 0 && (answer.omitted as number) <= 8)) &&
     Array.isArray(answer.claims) && answer.claims.length > 0 && answer.claims.length <= 8 &&

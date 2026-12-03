@@ -25,6 +25,10 @@ The example environment declares these bounded defaults:
 | QA_TIMEOUT_SECONDS | 120 | Cooperative deadline across preparation, models and tools |
 | QA_MAX_CONTEXT_TOKENS | 24000 | Local context budget including output allowance and margin |
 | QA_MAX_OUTPUT_TOKENS | 1500 | Completion cap per chat decision |
+| GUARDRAILS_MODE | off | `off`, `shadow` (log decisions only) or `enforce` (decline blocked requests); see guardrails.md |
+| GUARDRAILS_ON_ERROR | open | If a rail itself errors while enforcing: `open` allows the request (logged), `closed` declines it |
+| GUARDRAILS_TIMEOUT_SECONDS | 10 | Upper bound a guard adapter should allow one rail check (0-60) |
+| GUARDRAILS_CONFIG_PATH | config/guardrails | Directory with the guardrail engine's own configuration |
 | QA_AUTO_RETRIES | 1 | Extra attempts (0-2) when a verification check rejects the model's answer; 0 disables |
 
 The deadline is checked between blocking operations. It caps chat, embedding and

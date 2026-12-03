@@ -1,0 +1,17 @@
+# NeMo Guardrails configuration for meeting Q&A. Loaded by ai_services/guardrails/nemo.py.
+# The API key is read from the environment variable named below; never put a key in this file.
+# Only input and output rails are used. Fact-checking and PII rails are intentionally absent:
+# the independent claim reviewer and the local Presidio masker already cover those.
+models:
+  - type: main
+    engine: openai
+    model: gpt-4o-mini
+    api_key_env_var: OPENAI_API_KEY
+
+rails:
+  input:
+    flows:
+      - self check input
+  output:
+    flows:
+      - self check output

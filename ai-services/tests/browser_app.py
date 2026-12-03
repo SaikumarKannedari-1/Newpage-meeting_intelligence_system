@@ -32,7 +32,15 @@ class BrowserEmbedder(FakeEmbedder):
 
 def create_browser_app():
     """Start the optional test-owned worker; production Flask factories never launch workers."""
-    app = create_app({"INGESTION_PREFLIGHT": ReadyPreflight(), "LANGFUSE_ENABLED": False})
+    # Guardrails stay off here: this server loads the developer's .env, and enabling them would send
+    # synthetic browser-test text to the real guardrail model with the real API key.
+    app = create_app(
+        {
+            "INGESTION_PREFLIGHT": ReadyPreflight(),
+            "LANGFUSE_ENABLED": False,
+            "GUARDRAILS_MODE": "off",
+        }
+    )
     if os.environ.get("BROWSER_INGESTION_WORKER") == "true":
         from ai_services.ingestion.indexing import TranscriptIndexer
         from ai_services.ingestion.worker import IngestionWorker
