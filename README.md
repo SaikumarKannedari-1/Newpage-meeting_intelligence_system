@@ -267,6 +267,146 @@ See also [guardrails](ai-services/docs/guardrails.md), [Langfuse setup](ai-servi
 
 The same text is kept with the backend docs in [ai-services/docs/architecture.md](ai-services/docs/architecture.md).
 
+## Design decisions
+
+Questions are answered with retrieval-augmented generation over only the meetings you select. The agent searches the transcripts and drafts a cited answer. The backend then checks every claim against the original text before anything is shown.
+
+### At a glance
+
+| Area | Final choice | Alternatives considered |
+| --- | --- | --- |
+| Chat LLM | OpenAI chat model with tool calling, set by `OPENAI_CHAT_MODEL` (`gpt-4o-mini` in the example) | A larger OpenAI model; non-OpenAI or self-hosted models |
+| Embedding model | OpenAI `text-embedding-3-small` (1536 dimensions, cosine similarity) | `text-embedding-3-large`; local open-source embedding models |
+| Vector database | Zilliz Cloud / Milvus, with dense vectors and server-side BM25 in one collection | Postgres with pgvector; a local index such as FAISS; other managed vector databases |
+| Retrieval and ranking | Hybrid search fused with RRF, dense weighted 2x, 60 candidates per search leg | Dense only; BM25 only; equal-weight fusion; a cross-encoder reranker |
+| Orchestration | LangChain `ChatOpenAI` with a small explicit tool loop for Q&A; LangGraph for ingestion | A prebuilt agent loop; a RAG framework such as LlamaIndex; raw SDK calls |
+| Prompt | One system prompt plus a typed `submit_answer` tool; every claim needs a citation and an exact quote | Free-text answers parsed afterwards; a different prompt for each question type |
+| Context management | Small cited passages under a 24,000-token budget instead of whole transcripts | Whole-transcript prompts; summarising transcripts first |
+| Guardrails | Layered: local masking, NeMo input and output rails, scope limits, claim verification, independent reviewer | NeMo fact-check, Presidio, jailbreak-heuristic and content-safety rails; masking only |
+| Observability | Langfuse with metadata only, plus structured logs with IDs, durations and token usage | Content-level tracing; LangSmith; plain logs |
+
+Alternatives are the realistic options weighed against these requirements: cited answers, private transcripts, and a modest cost and latency per question.
+
+### Why these choices
+
+**Chat LLM**
+
+- Q&A needs dependable tool calling and structured output. Each question makes several calls (agent turns, a reviewer pass and two guardrail checks), so a small, fast model keeps cost and latency down.
+- The model is a setting with deliberately no built-in default. Choose one your key can access, and swap in a larger one without code changes. The guardrail self-check model is set separately in `ai-services/config/guardrails/config.yml`.
+- A plain-text reply is never accepted as an answer.
+
+**Embedding model**
+
+- One provider and one key cover chat and embeddings, which keeps setup short.
+- Chunks and questions must use the same model, and switching would mean re-embedding every transcript. So the model and its 1536 dimensions are pinned: the backend rejects any other value as a configuration error.
+- Exact words such as names and ticket IDs are covered by BM25, so the embedding model does not have to match them.
+- Only masked chunk text is embedded.
+
+**Vector database**
+
+- The app needs semantic and exact-term search together. Milvus builds the BM25 index from `chunk_text` itself, so there is one collection and one hybrid query, with no separate keyword index to keep in sync.
+- Every search is filtered by tenant, session and the selected meetings on the server.
+- Ingestion reads every chunk back with strong consistency before a meeting is marked Ready.
+- A managed service means no database to operate.
+
+**Retrieval and ranking**
+
+- Dense-only search misses exact tokens. BM25-only search misses paraphrases and spelling variants such as "roll out" and "rollout". Hybrid search covers both.
+- With equal weights, the noisier BM25 list outvoted the dense list. Milvus's RRF ranker has no per-leg weights, so the dense request is repeated twice.
+- 60 candidates are fetched per leg, but at most 5 per meeting reach the model. That improves recall without growing the context.
+- No cross-encoder reranker: RRF uses ranks only, so it adds no extra model, call or latency. Add a reranker only if ranking quality proves to be the bottleneck.
+- No retrieval benchmark is checked in yet. These settings were tuned on manual test questions.
+
+**Orchestration**
+
+- Q&A uses LangChain's `ChatOpenAI.bind_tools` inside an explicit loop with three tools: `search_meetings`, `expand_meeting_context` and `submit_answer`.
+- The loop enforces rules a generic agent loop would not: search first, one tool per turn, no unknown tools, extra scope arguments or repeated call IDs, by default at most 6 model calls, 6 tool calls and 120 seconds (all settings), and the meeting scope rechecked after every call.
+- Because the loop is explicit, tests run it against model doubles with no network.
+- Ingestion is a fixed pipeline per upload (parse, chunk, embed and upsert, verify). It is a LangGraph graph with each stage instrumented, and interrupted jobs are recovered when the worker restarts.
+
+**Prompt**
+
+- Transcript text, section titles, tool results and earlier chat turns are all marked as untrusted data.
+- The model must finish through `submit_answer`. Each claim cites a short reference (`C3`, `C3.T2`, not raw IDs) and includes an exact quote, so the backend can check it against the transcript.
+- Rules separate proposals from decisions, cancellations from replacement dates, and owners from deadlines. A launch date never implies a deadline, and a partial search never claims something "was not discussed".
+- The model sees speaker aliases (`Speaker 1`) and writes `{{speaker:TURN_ID}}` where a name belongs. Real names are restored locally afterwards.
+- The `<PERSON>` rule is added only when the question contains that placeholder, because an always-on version made the model refuse ordinary "who" questions.
+
+**Context management**
+
+- Retrieve, don't stuff: at most 5 passages per meeting per search, plus neighbouring chunks (up to 2 each side) when the agent asks.
+- Chunks follow the transcript's sections (`## ` headings and "Moving on to:" markers). They target 300 tokens, with a 450-token maximum and 60 tokens of overlap.
+- `QA_MAX_CONTEXT_TOKENS` defaults to 24,000 and covers input, the 1,500-token output cap and a 1,024-token margin. Tokens are counted locally with tiktoken. An over-budget question gets a clear "select fewer meetings" message instead of silent truncation. The count is an estimate, so the provider's own limits still apply.
+- Follow-up questions get the last four exchanges, up to 1,000 characters each. They are protected like the question and marked untrusted. There is no other memory between questions.
+
+**Guardrails**
+
+- Layers, in order: local PII masking and speaker aliasing; NeMo Guardrails input rail; scope limits and a read-only tool whitelist; NeMo output rail; verbatim-quote verification and a block on "nothing was said" claims; an independent reviewer.
+- The reviewer is a separate model call with its own prompt. It sees only each claim and its cited passages, but it uses the same configured chat model.
+- If a claim fails, it is dropped and the rest of the answer is shown with a note. One automatic retry covers retryable failures (`QA_AUTO_RETRIES`).
+- NeMo's fact-check rails were left out because they duplicate the reviewer and add cost. Its Presidio rails duplicate the local masker. Its jailbreak-heuristic and content-safety rails need extra packages or a hosted model, while the self-check rails need only the existing key.
+- Each self-check call takes about 0.75 s (median). The default mode is `off`. Use `shadow` to measure false positives, then `enforce`. `scripts/eval_guardrails.py` runs a 68-case evaluation. See [guardrails setup](ai-services/docs/guardrails.md).
+
+**Observability**
+
+- Langfuse records one span per stage (agent, search, query embedding, validation, review, saving, and each ingestion step). It records only IDs, names, durations, counts, statuses and token usage. There is no switch to capture raw content.
+- LangSmith tracing and LangChain callbacks are switched off for the agent and reviewer calls.
+- Logs are structured. They carry session, exchange and request IDs, durations, per-call and per-question token usage (`qa.llm_usage`), guardrail decisions (`qa.guardrail`) and reason-coded rejections (`qa.answer_rejected reason=...`). The UI shows friendly messages mapped from those reason codes.
+- The NeMo checks appear in the logs only, not as Langfuse spans. See [Langfuse setup](ai-services/docs/langfuse-setup.md).
+
+### Known limits
+
+- Search is not exhaustive, so answers say when something was not found rather than claiming it was never discussed.
+- PII masking is best-effort. Speaker labels are always aliased, but an unusual name inside the text can slip through.
+- Retrieval has no benchmark yet. The guardrails have the 68-case evaluation above.
+- The reviewer shares the chat model's family, so it is a second opinion rather than a different model.
+
+## Key technical decisions
+
+- **Privacy comes first.** Transcripts are masked and speakers are aliased locally before text reaches any model, the vector database or a trace. Original files and real names stay in local storage, and names are restored locally in the final answer. Logs and Langfuse never carry question, answer or transcript text.
+- **Verify, don't trust the model.** Answers use a typed contract. Every claim needs a citation with an exact quote, the quote is checked against the transcript, and a reviewer pass follows. A claim that cannot be verified is dropped, not shown.
+- **The server owns scope.** Tenant, session and meeting filters are applied on the server for every search. The model cannot supply them, and the scope is rechecked after every model call.
+- **Everything is bounded.** Timeouts, token budgets, model and tool call counts, uploads (10 files, 15 MiB), question length (1 to 2,000 characters) and result sizes all have limits.
+- **Safe to retry and to crash.** Each question carries a request ID: a repeat returns the stored answer, and a lease protects a running attempt. One ingestion worker holds a lock, interrupted jobs are recovered on restart, and shutdown is graceful. A meeting is marked Ready only after every chunk is read back with strong consistency.
+- **Fail clearly, not silently.** Errors carry reason codes that map to friendly messages. A declined request is an answer, not an error. A provider failure is never reported as "not enough evidence". A guardrail engine failure follows an explicit open or closed policy.
+- **Configuration is explicit and checked.** Settings are allow-listed and documented in `.env.example`, and a test fails if one is missing from the app configuration or duplicated. Startup checks cover the Milvus schema, ingestion readiness and Langfuse. No models are downloaded at runtime, and secrets live only in the git-ignored `.env`.
+- **Risky features roll out gradually.** Guardrails are off by default, with `shadow` before `enforce`. The embedded worker can be turned off, and both start commands are supported.
+- **Local first.** State lives in SQLite and local files behind store classes, and one command starts the API and the worker.
+
+## Engineering standards
+
+- **Documentation:** every function in `ai-services/src`, `tests` and `scripts` has a docstring, as required by `ai-services/AGENTS.md`. Only the empty `__init__.py` package markers have none. Behaviour and operations are documented in this README, `FE/HANDOFF.txt` and `ai-services/docs/`.
+- **Linting and types:** Ruff (Python 3.12, 100-column lines) is clean across the backend. The frontend has ESLint (`npm run lint`) and a TypeScript type-check that runs as part of `npm run build`.
+- **Tests:** 650 backend tests (pytest, unit and integration) and 62 Playwright browser tests across several viewports, including mobile. Backend tests are offline and hermetic: socket connections are blocked, provider calls use doubles, and guardrails and Langfuse are switched off unless a test turns them on. Fixes were added with regression tests.
+- **Dependencies:** every Python package is pinned to an exact version, transitive ones included. The frontend installs from `package-lock.json` with `npm ci`.
+- **Secrets:** `.env` files are git-ignored, keys are never logged, and configuration errors name the setting, never its value.
+- **Logging:** structured `key=value` lines with IDs and durations. Failures are logged by error type and location, not by message.
+- **Commits:** feature and fix work uses `feat:` and `fix:` prefixes. Some small commits, such as README updates, do not.
+
+## Skipped and known gaps
+
+- **No authentication.** There is no login and one fixed local workspace. The "View as" menu is cosmetic, because the API does not read it. Anyone who can reach the port can use the API, so keep it on `127.0.0.1` unless you trust the network.
+- **No CI/CD, containers or hooks.** There is no pipeline, no Dockerfile or compose file, and no pre-commit hooks. Checks are run by hand, and nothing scans dependencies for vulnerabilities.
+- **No Python type checking or coverage measurement.** There is no mypy or pyright, and no coverage report.
+- **No quality benchmarks.** There is no retrieval or answer-quality benchmark and no load or latency testing. Only the guardrails have an evaluation set (68 cases).
+- **No rate limiting or quotas** beyond the size and call limits above.
+- **No streaming.** The full verified answer arrives in one response, so a user waits through the agent, two guardrail checks and the reviewer before seeing any text.
+- **Prototype data layer.** SQLite and local files, with a single ingestion worker. Schema changes use the project's migration scripts, not a framework such as Alembic. The Azure storage settings in `.env.example` are not used by the code.
+- **No cross-encoder reranker.** RRF alone ranks results, as described in Design decisions.
+
+## With more time
+
+1. **Real identity and access.** Add sign-in and per-user workspaces. The tenant, session and meeting filters already exist, so most of the work is passing identity through.
+2. **CI and packaging.** Run Ruff, pytest, the type-check, ESLint and Playwright on every push. Add Docker images, pre-commit hooks and dependency scanning.
+3. **An evaluation harness.** Build a golden set of meetings, questions and expected citations, and measure retrieval recall, citation accuracy and faithfulness. Use it to settle the open choices with numbers: a cross-encoder, the dense weight, top-K, prompt changes and a stronger model for the reviewer.
+4. **Better PII handling.** Use a stronger name detector or custom recognizers. In testing, a name was missed and some ordinary words and ticket IDs were masked, which hurts both privacy and answer quality.
+5. **Lower latency.** Stream progress to the UI, run the input guardrail alongside retrieval instead of before it, and cache repeated work. Today the guardrail checks and the reviewer run one after another.
+6. **A production data layer.** Move to Postgres and object storage with real migrations, and add a job queue so several ingestion workers can run.
+7. **Deeper observability.** Show guardrail checks as Langfuse spans, track cost per question, add dashboards and alerts, and offer opt-in, redacted content capture for debugging.
+8. **Better answers to broad questions.** "Summarize the meetings" needs per-meeting summaries or a map-reduce step, not top-K search. Also stop the padding of tangential evidence on questions with a false premise, which is still an open item.
+9. **Abuse controls.** Add rate limiting and per-user cost quotas.
+10. **Static checks.** Add Python type checking and a coverage gate.
+
 ## Optional settings
 
 - **Langfuse:** set `LANGFUSE_ENABLED=true` and add your project keys and base URL in the backend `.env`. See [Langfuse setup](ai-services/docs/langfuse-setup.md).

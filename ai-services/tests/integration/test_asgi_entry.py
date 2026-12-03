@@ -85,6 +85,7 @@ def test_http_requests_reach_flask_including_multipart_uploads(app):
     asgi, _ = make_asgi(app, INGESTION_WORKER_EMBEDDED="false")
 
     async def scenario():
+        """Send a listing, a multipart upload and a wrong-type request through the app."""
         async with client_for(asgi) as client:
             listing = await client.get("/api/conversations", params={"limit": 1})
             preview = await client.post(
@@ -105,6 +106,7 @@ def test_lifespan_starts_the_worker_and_stops_it_before_closing_shared_connectio
     asgi, events = make_asgi(app, BACKEND_SHUTDOWN_TIMEOUT="12")
 
     async def serving():
+        """Record that the server was handling requests between startup and shutdown."""
         events.append("serving")
 
     sent, _ = asyncio.run(run_lifespan(asgi, serving))
@@ -152,6 +154,7 @@ def test_first_request_builds_the_app_when_the_server_skips_lifespan(app):
     asgi, events = make_asgi(app)
 
     async def scenario():
+        """Make one request with no lifespan startup and return the response."""
         async with client_for(asgi) as client:
             return await client.get("/api/conversations")
 
@@ -164,6 +167,7 @@ def test_websocket_connections_are_refused_cleanly(app):
     asgi, _ = make_asgi(app)
 
     async def scenario():
+        """Connect a websocket to the app and return the first message it sends back."""
         inbound, outbound = asyncio.Queue(), asyncio.Queue()
         await inbound.put({"type": "websocket.connect"})
         await asgi({"type": "websocket"}, inbound.get, outbound.put)
@@ -176,6 +180,7 @@ def test_embedded_worker_starts_and_stops_a_real_child_process():
     """The child runs in its own session and is terminated promptly on shutdown."""
 
     async def scenario():
+        """Start a sleeping child, confirm it runs, stop it and return its exit code."""
         worker = EmbeddedWorker(
             [sys.executable, "-c", "import time; time.sleep(60)"], shutdown_timeout=5
         )
@@ -191,6 +196,7 @@ def test_a_worker_that_exits_immediately_is_reported_but_never_stops_the_api(cap
     """If another worker holds the lock, this server warns and keeps serving the API."""
 
     async def scenario():
+        """Start a child that exits at once and wait for the warning to be logged."""
         worker = EmbeddedWorker([sys.executable, "-c", "raise SystemExit(3)"], shutdown_timeout=5)
         worker.start()
         for _ in range(60):
@@ -209,6 +215,7 @@ def test_a_worker_that_dies_later_is_logged_as_an_error(monkeypatch, caplog):
     monkeypatch.setattr(main, "EARLY_EXIT_SECONDS", 0.0)
 
     async def scenario():
+        """Start a child that exits after the early-exit window and wait for the log line."""
         worker = EmbeddedWorker([sys.executable, "-c", "raise SystemExit(5)"], shutdown_timeout=5)
         worker.start()
         for _ in range(60):
@@ -227,6 +234,7 @@ def test_a_worker_that_ignores_sigterm_is_killed_after_the_timeout(caplog):
     program = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(60)"
 
     async def scenario():
+        """Stop a SIGTERM-ignoring child with a short timeout and return its exit code."""
         worker = EmbeddedWorker([sys.executable, "-c", program], shutdown_timeout=0.5)
         worker.start()
         await asyncio.sleep(1.5)  # let the child install its handler
